@@ -1,22 +1,20 @@
+import { storeDateKey, shiftDateKey } from '../../lib/storeClock';
 import React, { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Download, History, Search, Filter } from 'lucide-react';
 import OrderDetailsModal from '../OrderDetailsModal';
 import { paymentMethodLabel } from '../../lib/paymentMethods';
-import { useTenantAdminApi } from './TenantAdminContext';
+import { useTenantTimezone, useTenantAdminApi } from './TenantAdminContext';
 import { formatOrderReference } from '../../lib/orderReference';
 import { getOrderStatusLabel } from '../../lib/orderStatus';
 
-const localDate = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const money = (value: unknown) =>
   Number(value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 export default function OrderHistory() {
   const api = useTenantAdminApi();
-  const today = localDate(new Date());
-  const start = new Date();
-  start.setDate(start.getDate() - 29);
-  const [filters, setFilters] = useState({ search: '', status: 'Todos', from: localDate(start), to: today });
+  const timezone = useTenantTimezone();
+  const today = storeDateKey(new Date(), timezone);
+  const [filters, setFilters] = useState({ search: '', status: 'Todos', from: shiftDateKey(today, -29), to: today });
   const [applied, setApplied] = useState(filters);
   const [page, setPage] = useState(1);
   const [data, setData] = useState<any>({ items: [], pagination: { page: 1, pages: 1, total: 0 } });
@@ -177,7 +175,7 @@ export default function OrderHistory() {
                   </div>
                   <p className="text-xs font-semibold text-slate-800">{order.cliente?.nome || 'Cliente'}</p>
                   <div className="flex justify-between items-center text-[11px] text-slate-500">
-                    <span>{new Date(order.createdAt).toLocaleString('pt-BR')}</span>
+                    <span>{new Date(order.createdAt).toLocaleString('pt-BR', { timeZone: timezone })}</span>
                     <strong className="text-slate-900 font-bold">{money(order.total)}</strong>
                   </div>
                 </button>
@@ -210,7 +208,7 @@ export default function OrderHistory() {
                         {formatOrderReference(order)}
                       </td>
                       <td className="py-2.5 px-3 text-slate-500">
-                        {new Date(order.createdAt).toLocaleString('pt-BR')}
+                        {new Date(order.createdAt).toLocaleString('pt-BR', { timeZone: timezone })}
                       </td>
                       <td className="py-2.5 px-3">
                         <p className="font-semibold text-slate-900">{order.cliente?.nome || 'Cliente'}</p>

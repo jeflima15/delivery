@@ -41,6 +41,7 @@ import PushDevice from '../../server/models/PushDevice';
 import PushJob from '../../server/models/PushJob';
 import { processPushJobs } from '../../server/services/pushService';
 import CatalogImport from '../../server/models/CatalogImport';
+import StockMovement from '../../server/models/StockMovement';
 
 vi.mock('web-push', () => ({ default: { sendNotification: vi.fn() } }));
 
@@ -1622,4 +1623,192 @@ it('leitura individual administrativa de produto valida tenant e membership', as
   await request(app).get('/api/tenant/stores/loja-b/products/' + productA._id).set('Cookie', cookieB).expect(404);
   await request(app).get('/api/tenant/stores/loja-a/products/' + productA._id).set('Cookie', cookieB).expect(403);
   await request(app).get('/api/tenant/stores/loja-a/products/' + productA._id).expect(401);
+});
+
+
+it('isola replay entre clientes da mesma loja e preserva retry apos fechamento', async () => {
+  const { tenantA, productA } = await seed();
+  const a = await registerCustomer('loja-a', '24999997001');
+  const b = await registerCustomer('loja-a', '24999997002');
+  const payload = { items: [{ productId: String(productA._id), quantity: 1, options: [] }], deliveryType: 'pickup', paymentMethod: 'pix' };
+  const create = (auth: typeof a) => request(app).post('/api/customer/stores/loja-a/orders')
+    .set('Cookie', auth.cookies).set('x-csrf-token', auth.csrf).set('Idempotency-Key', 'isolated-replay-001').send(payload);
+  const first = await create(a).expect(201);
+  const denied = await create(b).expect(409);
+  expect(denied.body.trackingToken).toBeUndefined();
+  expect(denied.body.orderId).toBeUndefined();
+  await StoreSettings.updateOne({ tenantId: tenantA._id }, { is_open: false });
+  const retry = await create(a).expect(201);
+  expect(retry.body).toMatchObject(first.body);
+  expect(await Order.countDocuments({ tenantId: tenantA._id })).toBe(1);
+  expect((await Product.findById(productA._id).lean())?.estoque).toBe(1);
+  await Order.updateOne({ _id: first.body.orderId }, { usuarioId: null });
+  await create(a).expect(409);
+});
+
+
+it.each(['normal', 'enabled_later', 'disabled_later', 'deleted', 'converted', 'legacy', 'loss', 'mixed'])(
+  'cancela com base nas baixas reais: %s', async (scenario) => {
+    const { tenantA, productA } = await seed();
+    if (scenario === 'enabled_later') await Product.updateOne({ _id: productA._id }, { controlar_estoque: false });
+    const customer = await registerCustomer('loja-a', '24999997003');
+    const created = await request(app).post('/api/customer/stores/loja-a/orders').set('Cookie', customer.cookies)
+      .set('x-csrf-token', customer.csrf).set('Idempotency-Key', 'stock-ledger-test-001')
+      .send({ items: [{ productId: String(productA._id), quantity: 1, options: [] }], deliveryType: 'pickup', paymentMethod: 'pix' }).expect(201);
+    if (scenario === 'enabled_later') await Product.updateOne({ _id: productA._id }, { controlar_estoque: true });
+    if (scenario === 'disabled_later') await Product.updateOne({ _id: productA._id }, { controlar_estoque: false });
+    if (scenario === 'converted') await Product.updateOne({ _id: productA._id }, { tipo: 'combo', controlar_estoque: false, estoque: 0 });
+    if (scenario === 'deleted') await Product.deleteOne({ _id: productA._id });
+    if (scenario === 'legacy') await StockMovement.deleteMany({ orderId: created.body.orderId });
+    const cookies = await tenantAdminCookie(objectId(tenantA._id));
+    const cancel = (body: object) => request(app).patch(`/api/tenant/stores/loja-a/orders/${created.body.orderId}/status`)
+      .set('Cookie', cookies).set('x-csrf-token', 'tenant-test-csrf').send({ status: 'Cancelado', reason: 'Cliente desistiu', ...body });
+    if (scenario === 'mixed') {
+      await cancel({ stockDisposition: 'mixed', stockReturns: [{ productId: String(productA._id), returnQuantity: 2 }] }).expect(400);
+      await cancel({ stockDisposition: 'mixed', stockReturns: [{ productId: String(productA._id), returnQuantity: 1 }, { productId: String(productA._id), returnQuantity: 1 }] }).expect(400);
+    }
+    const body = { stockDisposition: scenario === 'loss' ? 'loss' : 'return' };
+    const cancelled = await cancel(body).expect(200);
+    await cancel(body).expect(200);
+    const pending = ['disabled_later', 'deleted', 'converted'].includes(scenario);
+    const noDebit = ['enabled_later', 'legacy'].includes(scenario);
+    expect(await StockMovement.countDocuments({ orderId: created.body.orderId, type: 'cancellation_return' })).toBe(pending || noDebit || scenario === 'loss' ? 0 : 1);
+    expect(await StockMovement.countDocuments({ orderId: created.body.orderId, type: 'cancellation_loss' })).toBe(scenario === 'loss' ? 1 : 0);
+    if (pending) expect(cancelled.body.order.cancellation.items[0].pendingQuantity).toBe(1);
+    if (noDebit) expect(cancelled.body.order.cancellation.stockDisposition).toBe('not_applicable');
+    if (scenario === 'converted') expect((await Product.findById(productA._id).lean())?.estoque).toBe(0);
+    if (!['deleted', 'converted'].includes(scenario)) expect((await Product.findById(productA._id).lean())?.estoque).toBe(['disabled_later', 'legacy', 'loss'].includes(scenario) ? 1 : 2);
+  },
+);
+
+
+it('usa o fuso do tenant no status publico, painel e checkout imediato', async () => {
+  const { tenantA, tenantB, productA } = await seed();
+  const a = await registerCustomer('loja-a', '24999997004');
+  const b = await registerCustomer('loja-b', '24999997005');
+  const admin = await tenantAdminCookie(objectId(tenantA._id));
+  await Tenant.updateOne({ _id: tenantA._id }, { timezone: 'America/Manaus' });
+  await Tenant.updateOne({ _id: tenantB._id }, { timezone: 'America/Sao_Paulo' });
+  await StoreSettings.updateMany({}, { abertura_automatica: true, horarios_funcionamento: { sabado: { aberto: true, inicio: '08:00', fim: '08:30' } } });
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-14T12:00:00Z'));
+  try {
+    for (const [slug, expected] of [['loja-a', true], ['loja-b', false]] as const) {
+      const status = await request(app).get(`/api/public/stores/${slug}/status`).expect(200);
+      const store = await request(app).get(`/api/public/stores/${slug}/store`).expect(200);
+      expect(status.body.is_open).toBe(expected);
+      expect(store.body.settings.is_open).toBe(expected);
+      expect(store.body.settings.timezone).toBe(status.body.timezone);
+    }
+    const operation = await request(app).get('/api/tenant/stores/loja-a/settings/operational-status').set('Cookie', admin).expect(200);
+    const dashboard = await request(app).get('/api/tenant/stores/loja-a/dashboard').set('Cookie', admin).expect(200);
+    const me = await request(app).get('/api/tenant/stores/loja-a/me').set('Cookie', admin).expect(200);
+    expect(operation.body.is_open).toBe(true);
+    expect(dashboard.body.settings.is_open).toBe(true);
+    expect(me.body.tenant.isOpen).toBe(true);
+    // Sessions were issued before the frozen instant. Exercise the service with server-resolved identity.
+    const userA = await User.findOne({ tenantId: tenantA._id }).lean();
+    const userB = await User.findOne({ tenantId: tenantB._id }).lean();
+    const input: CreateOrderInput = { items: [{ productId: String(productA._id), quantity: 1, options: [], comboSelections: [] }], deliveryType: 'pickup', paymentMethod: 'pix' };
+    await expect(createAuthoritativeOrder(objectId(tenantA._id), objectId(userA!._id), 'timezone-open-001', input, { timezone: 'America/Manaus', now: new Date() })).resolves.toHaveProperty('orderId');
+    await expect(createAuthoritativeOrder(objectId(tenantB._id), objectId(userB!._id), 'timezone-closed-001', input, { timezone: 'America/Sao_Paulo', now: new Date() })).rejects.toMatchObject({ code: 'STORE_CLOSED' });
+    await StoreSettings.updateMany({}, { aberto_manualmente_ate: new Date('2026-11-14T13:00:00Z') });
+    expect((await request(app).get('/api/public/stores/loja-b/status')).body.is_open).toBe(true);
+    expect((await request(app).get('/api/public/stores/loja-b/store')).body.settings.is_open).toBe(true);
+  } finally { vi.useRealTimers(); }
+  const session = await request(app).get('/api/tenant/stores/loja-a/me').set('Cookie', admin).expect(200);
+  expect(session.body.tenant.timezone).toBe('America/Manaus');
+  expect(a.csrf).toBeTruthy();
+  expect(b.csrf).toBeTruthy();
+});
+
+
+it('resolve corrida de idempotencia sem replay entre contas e sem duplicar efeitos', async () => {
+  const { tenantA, productA } = await seed();
+  const a = await registerCustomer('loja-a', '24999997006');
+  const b = await registerCustomer('loja-a', '24999997007');
+  const create = (auth: typeof a, quantity = 1) => request(app).post('/api/customer/stores/loja-a/orders')
+    .set('Cookie', auth.cookies).set('x-csrf-token', auth.csrf).set('Idempotency-Key', 'race-isolation-001')
+    .send({ items: [{ productId: String(productA._id), quantity, options: [] }], deliveryType: 'pickup', paymentMethod: 'pix' });
+  const results = await Promise.all([create(a), create(b)]);
+  expect(results.map(r => r.status).sort()).toEqual([201, 409]);
+  const winner = results[0].status === 201 ? a : b;
+  const loser = winner === a ? b : a;
+  const success = results.find(r => r.status === 201)!;
+  expect((await create(winner).expect(201)).body.orderId).toBe(success.body.orderId);
+  await create(winner, 2).expect(409);
+  const denied = await create(loser).expect(409);
+  expect(JSON.stringify(denied.body)).not.toContain(success.body.trackingToken);
+  expect(await Order.countDocuments({ tenantId: tenantA._id })).toBe(1);
+  expect(await StockMovement.countDocuments({ tenantId: tenantA._id, type: 'sale' })).toBe(1);
+  const admin = await tenantAdminCookie(objectId(tenantA._id));
+  const cancel = () => request(app).patch(`/api/tenant/stores/loja-a/orders/${success.body.orderId}/status`)
+    .set('Cookie', admin).set('x-csrf-token', 'tenant-test-csrf').send({ status: 'Cancelado', reason: 'Cliente desistiu', stockDisposition: 'return' });
+  const cancellations = await Promise.all([cancel(), cancel()]);
+  expect(cancellations.map(r => r.status)).toEqual([200, 200]);
+  expect(await StockMovement.countDocuments({ tenantId: tenantA._id, type: 'cancellation_return' })).toBe(1);
+  expect((await Product.findById(productA._id).lean())?.estoque).toBe(2);
+});
+
+
+it('falha de forma controlada para fuso legado invalido e usa padrao para ausente', async () => {
+  const { tenantA } = await seed();
+  await Tenant.updateOne({ _id: tenantA._id }, { timezone: 'invalid/zone' });
+  const response = await request(app).get('/api/public/stores/loja-a/status').expect(409);
+  expect(response.body.error.code).toBe('INVALID_STORE_TIMEZONE');
+  await Tenant.updateOne({ _id: tenantA._id }, { $unset: { timezone: 1 } });
+  expect((await request(app).get('/api/public/stores/loja-a/status').expect(200)).body.timezone).toBe('America/Sao_Paulo');
+});
+
+
+it('devolve somente componentes baixados de combo e preserva esgotamento manual', async () => {
+  const { tenantA, productA } = await seed();
+  await Product.updateOne({ _id: productA._id }, { estoque: 5 });
+  const combo = await Product.create({ tenantId: objectId(tenantA._id), nome: 'Combo fixo', tipo: 'combo', combo_mode: 'fixed', preco_centavos: 1500, preco: 15, ativo: true,
+    combo_itens_fixos: [{ produtoId: productA._id, quantidade: 2 }] });
+  const auth = await registerCustomer('loja-a', '24999997008');
+  const created = await request(app).post('/api/customer/stores/loja-a/orders').set('Cookie', auth.cookies)
+    .set('x-csrf-token', auth.csrf).set('Idempotency-Key', 'combo-restock-001')
+    .send({ items: [{ productId: String(combo._id), quantity: 1, options: [] }, { productId: String(productA._id), quantity: 1, options: [] }], deliveryType: 'pickup', paymentMethod: 'pix' }).expect(201);
+  expect((await Product.findById(productA._id).lean())?.estoque).toBe(2);
+  await Product.updateOne({ _id: productA._id }, { esgotado: true, esgotado_automatico: false });
+  const admin = await tenantAdminCookie(objectId(tenantA._id));
+  const cancelled = await request(app).patch(`/api/tenant/stores/loja-a/orders/${created.body.orderId}/status`).set('Cookie', admin)
+    .set('x-csrf-token', 'tenant-test-csrf').send({ status: 'Cancelado', reason: 'Cliente desistiu', stockDisposition: 'mixed', stockReturns: [{ productId: String(productA._id), returnQuantity: 2 }] }).expect(200);
+  expect(cancelled.body.order.cancellation.items).toHaveLength(1);
+  expect(cancelled.body.order.cancellation.items[0]).toMatchObject({ orderedQuantity: 3, returnedQuantity: 2, lostQuantity: 1, pendingQuantity: 0 });
+  const product = await Product.findById(productA._id).lean();
+  expect(product?.estoque).toBe(4);
+  expect(product?.esgotado).toBe(true);
+  expect(await StockMovement.countDocuments({ orderId: created.body.orderId, productId: combo._id })).toBe(0);
+});
+
+
+it('rejeita troca de conta entre consulta da sessao e envio sem criar pedido', async () => {
+  const { tenantA, productA } = await seed();
+  const a = await registerCustomer('loja-a', '24999997009');
+  const b = await registerCustomer('loja-a', '24999997010');
+  const session = await request(app).get('/api/customer/stores/loja-a/auth/session').set('Cookie', a.cookies).expect(200);
+  const accountId = session.body.user.id;
+  const payload = { items: [{ productId: String(productA._id), quantity: 1, options: [] }], deliveryType: 'pickup', paymentMethod: 'cash' };
+  const create = (auth: typeof a) => request(app).post('/api/customer/stores/loja-a/orders')
+    .set('Cookie', auth.cookies).set('x-csrf-token', auth.csrf).set('idempotency-key', 'account-precondition-001')
+    .set('x-checkout-account-id', accountId).send(payload);
+  const rejected = await create(b).expect(409);
+  expect(rejected.body.error.code).toBe('CHECKOUT_ACCOUNT_CHANGED');
+  expect(await Order.countDocuments({ tenantId: tenantA._id })).toBe(0);
+  expect(await StockMovement.countDocuments({ tenantId: tenantA._id })).toBe(0);
+  const original = await create(a).expect(201);
+  // The client may lose this response and then need a new authenticated session.
+  await request(app).post('/api/customer/stores/loja-a/orders').set('Cookie', a.cookies)
+    .set('x-csrf-token', 'invalid').set('idempotency-key', 'account-precondition-001')
+    .set('x-checkout-account-id', accountId).send(payload).expect(403);
+  const login = await request(app).post('/api/customer/stores/loja-a/auth/login')
+    .send({ phone: '24999997009', password: 'SenhaForte123' }).expect(200);
+  const renewedCookies = responseCookies(login);
+  const replay = await create({ response: login, cookies: renewedCookies, csrf: csrfFrom(renewedCookies) }).expect(201);
+  expect(replay.body.orderId).toBe(original.body.orderId);
+  await create(b).expect(409);
+  expect(await Order.countDocuments({ tenantId: tenantA._id })).toBe(1);
+  expect(await StockMovement.countDocuments({ tenantId: tenantA._id, type: 'sale' })).toBe(1);
 });

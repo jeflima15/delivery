@@ -119,6 +119,22 @@ function validateProductOptions(
   return { totalCents, snapshots };
 }
 
+async function replayOwnedOrder(
+  record: Record<string, unknown>,
+  tenantId: mongoose.Types.ObjectId,
+  accountId: mongoose.Types.ObjectId,
+  hash: string,
+) {
+  const body = record.responseBody;
+  if (record.status !== 'completed' || !body || typeof body !== 'object'
+    || !('orderId' in body) || !mongoose.isValidObjectId(body.orderId)
+    || !await Order.exists({ _id: body.orderId, tenantId, usuarioId: accountId })
+    || record.requestHash !== hash) {
+    throw new HttpError(409, 'Nao foi possivel reutilizar esta tentativa de pedido.', 'IDEMPOTENCY_CONFLICT');
+  }
+  return Object.fromEntries(Object.entries(body));
+}
+
 export async function createAuthoritativeOrder(
   tenantId: mongoose.Types.ObjectId,
   accountId: mongoose.Types.ObjectId,
@@ -128,12 +144,9 @@ export async function createAuthoritativeOrder(
 ) {
   const hash = requestHash(input);
   const previous = await IdempotencyRecord.findOne({ tenantId, scope: 'create-order', key: idempotencyKey }).lean();
-  if (previous) {
-    if (previous.requestHash !== hash) throw new HttpError(409, 'Idempotency-Key reutilizada com outro pedido.', 'IDEMPOTENCY_CONFLICT');
-    if (previous.status === 'completed') return previous.responseBody;
-    throw new HttpError(409, 'Pedido com esta chave ainda esta em processamento.', 'IDEMPOTENCY_PROCESSING');
-  }
+  if (previous) return replayOwnedOrder(previous, tenantId, accountId, hash);
 
+  const now = options.now || new Date();
   const session = await mongoose.startSession();
   const trackingToken = crypto.randomBytes(32).toString('base64url');
   try {
@@ -141,7 +154,7 @@ export async function createAuthoritativeOrder(
     await session.withTransaction(async () => {
       await IdempotencyRecord.create([{ tenantId, scope: 'create-order', key: idempotencyKey, requestHash: hash, expiresAt: new Date(Date.now() + 24 * 60 * 60_000) }], { session });
       const settings = input.preorder ? await lockPreorderCalendar(tenantId, session) : await StoreSettings.findOne({ tenantId }).session(session).lean();
-      const isStoreOpen = computeIsStoreOpen(settings);
+      const isStoreOpen = computeIsStoreOpen(settings, now, options.timezone);
       if (!settings || (!input.preorder && !isStoreOpen)) {
         throw new HttpError(409, settings?.mensagem_fechado || 'A loja esta fechada.', 'STORE_CLOSED');
       }
@@ -151,7 +164,7 @@ export async function createAuthoritativeOrder(
       const policy = resolvePreorderCartPolicy(preorderSettings, policies);
       if (!input.preorder && !policy.immediateAllowed) throw new HttpError(409, 'Esta sacola precisa ser agendada. Escolha uma data.', 'PREORDER_REQUIRED');
       if (input.preorder && (!settings.preorderEnabled || !policy.scheduledAllowed || !['pickup', 'delivery'].includes(input.deliveryType))) throw new HttpError(409, 'Agendamento indisponivel para esta sacola ou modalidade.', 'PREORDER_DISABLED');
-      const reservedSlot = input.preorder ? await reservePreorder({ tenantId, settings, policies, ...input.preorder, timezone: options.timezone || 'America/Sao_Paulo', now: options.now, session }) : undefined;
+      const reservedSlot = input.preorder ? await reservePreorder({ tenantId, settings, policies, ...input.preorder, timezone: options.timezone || 'America/Sao_Paulo', now, session }) : undefined;
       if (input.deliveryType === 'delivery' && settings.logisticsOptions?.allowDelivery === false) throw new HttpError(409, 'Entrega indisponivel.', 'DELIVERY_DISABLED');
       if ((input.deliveryType === 'dine_in' || input.deliveryType === 'local') && settings.logisticsOptions?.allowDineIn === false) throw new HttpError(409, 'Consumo no local indisponivel.', 'DINE_IN_DISABLED');
       const legacyCardEnabled = settings.pagamento_cartao !== false;
@@ -462,7 +475,7 @@ export async function createAuthoritativeOrder(
       const totalCents = subtotalCents + shippingCents + cutleryCents - discountCents;
       const loyalty = createLoyaltySnapshot(totalCents, settings.fidelidade_ativa === true, Number(settings.pontos_por_real || 0));
       if (input.paymentMethod === 'cash' && input.changeForCents && input.changeForCents < totalCents) throw new HttpError(409, 'O valor para troco deve ser maior ou igual ao total.', 'INVALID_CHANGE');
-      const createdAt = options.now || new Date();
+      const createdAt = now;
       const operationalDate = getOperationalDate(createdAt, options.timezone || 'America/Sao_Paulo');
       const sequence = await OrderSequence.findOneAndUpdate({ tenantId }, { $inc: { value: 1 } }, { upsert: true, returnDocument: 'after', session, setDefaultsOnInsert: true });
       const dailySequence = await DailyOrderSequence.findOneAndUpdate(
@@ -537,10 +550,9 @@ export async function createAuthoritativeOrder(
   } catch (error) {
     if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
       const completed = await IdempotencyRecord.findOne({ tenantId, scope: 'create-order', key: idempotencyKey }).lean();
-      if (completed && completed.requestHash !== hash) throw new HttpError(409, 'Idempotency-Key reutilizada com outro pedido.', 'IDEMPOTENCY_CONFLICT');
-      if (completed?.status === 'completed') return completed.responseBody;
+      if (completed) return replayOwnedOrder(completed, tenantId, accountId, hash);
     }
-    await IdempotencyRecord.updateOne({ tenantId, scope: 'create-order', key: idempotencyKey, status: 'processing' }, { $set: { status: 'failed' } }).catch(() => undefined);
+    // The reservation rolls back with this transaction. Never mutate another attempt here.
     throw error;
   } finally {
     await session.endSession();

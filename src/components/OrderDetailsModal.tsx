@@ -1,3 +1,4 @@
+import { useTenantTimezone } from './tenant-admin/TenantAdminContext';
 import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { X, MapPin, CreditCard, Star, ChevronDown, CheckCircle, Package, Bike, Store, Info, Check, Receipt, UtensilsCrossed } from 'lucide-react';
@@ -9,6 +10,14 @@ import { formatWhatsAppLink } from '../lib/formatters';
 import { getOrderDisplayNumber } from '../lib/orderReference';
 import { getOrderStatusLabel } from '../lib/orderStatus';
 
+type CancellationStockItem = {
+  productId?: string;
+  productName?: string;
+  returnedQuantity?: number;
+  lostQuantity?: number;
+  pendingQuantity?: number;
+};
+
 interface OrderDetailsModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -18,6 +27,8 @@ interface OrderDetailsModalProps {
 }
 
 export default function OrderDetailsModal({ isOpen, onClose, order, perspective = 'customer', onSubmitReview }: OrderDetailsModalProps) {
+  const tenantTimezone = useTenantTimezone();
+  const timeZone = perspective === 'admin' ? tenantTimezone : undefined;
   const [showHistory, setShowHistory] = useState(false);
   const [reviewScoreInput, setReviewScoreInput] = useState(0);
   const [reviewCommentInput, setReviewCommentInput] = useState('');
@@ -67,14 +78,14 @@ export default function OrderDetailsModal({ isOpen, onClose, order, perspective 
 
   const formatTime = (date: any) => {
     if (!date) return '';
-    return new Date(date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    return new Date(date).toLocaleTimeString('pt-BR', { timeZone, hour: '2-digit', minute: '2-digit' });
   };
 
   const formatDateShort = (date: any) => {
     if (!date) return '';
-    const d = new Date(date);
-    const months = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
-    return `${d.getDate()} de ${months[d.getMonth()]} de ${d.getFullYear()}`;
+    return new Intl.DateTimeFormat('pt-BR', {
+      timeZone, day: 'numeric', month: 'short', year: 'numeric',
+    }).format(new Date(date)).replaceAll('.', '');
   };
 
   const getStatusIcon = (status: string) => {
@@ -132,7 +143,7 @@ export default function OrderDetailsModal({ isOpen, onClose, order, perspective 
     // Segunda 02/06
     const diaSemana = dataObj.toLocaleDateString('pt-BR', { weekday: 'long' });
     const diaMes = dataObj.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    const hora = dataObj.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const hora = dataObj.toLocaleTimeString('pt-BR', { timeZone, hour: '2-digit', minute: '2-digit' });
     
     const saudacao = diaSemana.charAt(0).toUpperCase() + diaSemana.slice(1);
     const mensagem = `Olá, meu nome é *${nome}* e gostaria de saber informações sobre meu pedido de número *${numeroPedido}* feito ${saudacao} ${diaMes} às ${hora}`;
@@ -163,6 +174,26 @@ export default function OrderDetailsModal({ isOpen, onClose, order, perspective 
 
         {/* Scrollable Content */}
         <div className="overflow-y-auto flex-1 p-5 sm:p-6 pb-24 sm:pb-6 scrollbar-none content-area bg-white">
+          {perspective === 'admin' && order.status === 'Cancelado' && order.cancellation && (
+            <section aria-label="Estoque no cancelamento" className="mb-5 rounded-lg border border-gray-200 p-3 text-sm text-gray-700">
+              <h3 className="font-bold">Estoque no cancelamento</h3>
+              {order.cancellation.items?.length > 0 ? (
+                <ul className="mt-3 space-y-3">
+                  {order.cancellation.items.map((item: CancellationStockItem, index: number) => (
+                    <li key={item.productId || index} className="rounded-lg bg-gray-50 p-3">
+                      <p className="font-semibold">{item.productName || 'Produto sem nome registrado'}</p>
+                      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+                        <dt>Devolvido ao estoque</dt><dd className="text-right">{item.returnedQuantity ?? 'Não registrado'}</dd>
+                        <dt>Registrado como perda</dt><dd className="text-right">{item.lostQuantity ?? 'Não registrado'}</dd>
+                        {item.pendingQuantity != null && <><dt>Pendente de revisão</dt><dd className="text-right">{item.pendingQuantity}</dd></>}
+                      </dl>
+                      {Number(item.pendingQuantity || 0) > 0 && <p className="mt-2 text-xs text-amber-800">Confira o cadastro deste produto antes de ajustar o estoque manualmente.</p>}
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="mt-2 text-xs">Não há quantidades de estoque detalhadas neste cancelamento.</p>}
+            </section>
+          )}
           {order.preorder && <PreorderSummary preorder={order.preorder} totalCents={order.totalCents ?? order.total_centavos ?? Math.round(order.total * 100)} paidCents={order.paidCents ?? Number(order.paid_amount_cents || 0) - Number(order.refunded_amount_cents || 0)} cancelled={order.status === 'Cancelado'} />}
           {order.preorder && <div className="mb-5 mt-2 flex items-start gap-3 rounded-xl border store-border-soft store-bg-soft p-3"><MapPin className="mt-0.5 h-4 w-4 shrink-0 store-text-primary" /><div><p className="text-sm font-bold text-slate-900">{isPickup ? 'Retirada na loja' : isDineIn ? 'Consumo no local' : 'Entrega no endereço'}</p>{!isPickup && !isDineIn && <p className="mt-0.5 text-xs leading-5 text-slate-600">{addressStr}</p>}</div></div>}
            

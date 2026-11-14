@@ -44,6 +44,7 @@ import { geocodeAddress, searchDistricts } from '../services/geocodingService.js
 import { deliveryRegionDto, resolveRegionFromList, validateDeliveryGeometry } from '../services/deliveryRegionService.js';
 import { lookupPostalCode } from '../services/postalCodeService.js';
 import { calculateLoyaltyPoints } from '../../src/lib/loyalty.js';
+import { storeDateKey, shiftDateKey } from '../../src/lib/storeClock.js';
 import { getOperationalDate } from '../domain/operationalDay.js';
 import { hasConfiguredDeliveryRates } from '../../src/lib/deliveryConfiguration.js';
 
@@ -644,10 +645,11 @@ router.patch('/onboarding/service-options', requireCsrf, requirePermission('sett
 
 router.get('/dashboard', requirePermission('orders:read'), asyncRoute(async (req, res) => {
   const tenantId = req.tenant!._id;
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const weekStart = new Date(today);
-  weekStart.setDate(weekStart.getDate() - 6);
+  const timezone = req.tenant!.timezone || 'America/Sao_Paulo';
+  const todayKey = storeDateKey(new Date(), timezone);
+  const today = localDateBoundary(todayKey, timezone);
+  const weekStartKey = shiftDateKey(todayKey, -6);
+  const weekStart = localDateBoundary(weekStartKey, timezone);
   const lowStockFilter = { tenantId, ativo: { $ne: false }, controlar_estoque: true, $expr: { $lte: ['$estoque', { $ifNull: ['$estoque_minimo', 0] }] } };
   const [products, categories, orders, settings, blocks, lowStockProducts, lowStockCount] = await Promise.all([
     Product.countDocuments({ tenantId }),
@@ -669,10 +671,10 @@ router.get('/dashboard', requirePermission('orders:read'), asyncRoute(async (req
   const todayOrders = validDashboardOrders.filter((order) => new Date(order.createdAt) >= today);
   const revenueToday = todayOrders.reduce((sum, order) => sum + totalOf(order), 0);
   const weekly = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date(weekStart);
-    date.setDate(weekStart.getDate() + index);
-    const total = validDashboardOrders.filter((order) => new Date(order.createdAt).toDateString() === date.toDateString()).reduce((sum, order) => sum + totalOf(order), 0);
-    return { date: date.toISOString().slice(0, 10), label: date.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '').slice(0, 3), total };
+    const key = shiftDateKey(weekStartKey, index);
+    const date = localDateBoundary(key, timezone);
+    const total = validDashboardOrders.filter((order) => storeDateKey(new Date(order.createdAt), timezone) === key).reduce((sum, order) => sum + totalOf(order), 0);
+    return { date: key, label: date.toLocaleDateString('pt-BR', { timeZone: timezone, weekday: 'short' }).replace('.', '').slice(0, 3), total };
   });
   res.json({
     success: true,
@@ -688,7 +690,7 @@ router.get('/dashboard', requirePermission('orders:read'), asyncRoute(async (req
     },
     weekly,
     recentOrders: orders.slice(0, 5),
-    settings: settings ? { ...settings, is_open: computeIsStoreOpen(settings), manual_is_open: Boolean(settings.is_open) } : null,
+    settings: settings ? { ...settings, timezone: req.tenant!.timezone, is_open: computeIsStoreOpen(settings, new Date(), req.tenant!.timezone), manual_is_open: Boolean(settings.is_open) } : null,
     activeHomeBlocks: blocks,
     inventory: { lowStockCount, lowStockProducts },
     readiness: await activationReadiness(tenantId, settings),
@@ -884,6 +886,7 @@ router.patch('/orders/:id/status', requireCsrf, requirePermission('orders:write'
   let updated: Record<string, any> | null = null;
   try {
     await session.withTransaction(async () => {
+      before = null;
       const order = await Order.findOne({ _id: req.params.id, tenantId: req.tenant!._id }).session(session);
       if (!order) throw new HttpError(404, 'Pedido nao encontrado.', 'NOT_FOUND');
       if (order.status !== req.body.status && !(orderTransitions[order.status] || []).includes(req.body.status)) throw new HttpError(409, 'Transicao de status invalida.', 'INVALID_STATUS_TRANSITION');
@@ -897,33 +900,50 @@ router.patch('/orders/:id/status', requireCsrf, requirePermission('orders:write'
       if (req.body.status === 'Cancelado') {
         if (order.preorder) await lockPreorderCalendar(req.tenant!._id, session);
         const demand = orderStockDemand(order);
-        const trackedProducts = await Product.find({ _id: { $in: [...demand.keys()] }, tenantId: req.tenant!._id, controlar_estoque: true }).session(session);
-        const trackedIds = new Set(trackedProducts.map((product) => String(product._id)));
-        if (trackedIds.size > 0 && !req.body.stockDisposition) throw new HttpError(400, 'Informe se os itens controlados voltam ao estoque ou foram perdidos.', 'STOCK_DISPOSITION_REQUIRED');
-        const requestedReturns = new Map((req.body.stockReturns || []).map((item: any) => [String(item.productId), Number(item.returnQuantity)]));
+        const sales = await StockMovement.find({ tenantId: req.tenant!._id, orderId: order._id, type: 'sale' }).session(session).lean();
+        const debits = new Map<string, number>();
+        for (const sale of sales) {
+          const quantity = Number(sale.quantity);
+          if (!Number.isSafeInteger(quantity) || quantity <= 0 || debits.has(String(sale.productId))) {
+            throw new HttpError(409, 'Historico de estoque inconsistente. Revise antes de cancelar.', 'INVALID_STOCK_HISTORY');
+          }
+          debits.set(String(sale.productId), quantity);
+        }
+        const trackedProducts = await Product.find({ _id: { $in: [...debits.keys()] }, tenantId: req.tenant!._id }).session(session);
+        const products = new Map(trackedProducts.map((product) => [String(product._id), product]));
+        if (debits.size > 0 && (!req.body.stockDisposition || req.body.stockDisposition === 'not_applicable')) throw new HttpError(400, 'Informe se os itens controlados voltam ao estoque ou foram perdidos.', 'STOCK_DISPOSITION_REQUIRED');
+        const requestedReturns = new Map<string, number>();
+        for (const item of req.body.stockReturns || []) {
+          const key = String(item.productId);
+          if (req.body.stockDisposition !== 'mixed' || !debits.has(key) || requestedReturns.has(key) || item.returnQuantity > debits.get(key)!) {
+            throw new HttpError(400, 'Quantidade devolvida invalida.', 'INVALID_STOCK_RETURN');
+          }
+          requestedReturns.set(key, item.returnQuantity);
+        }
         const cancellationItems: Array<Record<string, unknown>> = [];
-        for (const product of trackedProducts) {
-          const key = String(product._id);
-          const itemDemand = demand.get(key)!;
-          const returned = req.body.stockDisposition === 'return'
-            ? itemDemand.quantity
-            : req.body.stockDisposition === 'mixed'
-              ? Number(requestedReturns.get(key) || 0)
-              : 0;
-          if (returned > itemDemand.quantity) throw new HttpError(400, `Quantidade devolvida invalida para ${itemDemand.name}.`, 'INVALID_STOCK_RETURN');
-          const lost = itemDemand.quantity - returned;
+        for (const [key, quantity] of debits) {
+          const product = products.get(key);
+          const itemDemand = { name: demand.get(key)?.name || product?.nome || 'Produto', quantity };
+          const requested = req.body.stockDisposition === 'return'
+            ? quantity
+            : req.body.stockDisposition === 'mixed' ? Number(requestedReturns.get(key) || 0) : 0;
+          const eligible = product && product.controlar_estoque && product.tipo !== 'combo';
+          const returned = eligible ? requested : 0;
+          const pending = requested - returned;
+          const lost = quantity - requested;
           if (returned > 0) {
-            await Product.updateOne(
-              { _id: product._id, tenantId: req.tenant!._id },
+            const restored = await Product.updateOne(
+              { _id: key, tenantId: req.tenant!._id, controlar_estoque: true, tipo: { $ne: 'combo' } },
               [{ $set: { estoque: { $add: ['$estoque', returned] }, esgotado: { $cond: ['$esgotado_automatico', false, '$esgotado'] }, esgotado_automatico: false } }],
               { session, updatePipeline: true },
             );
-            await StockMovement.create([{ tenantId: req.tenant!._id, orderId: order._id, productId: product._id, type: 'cancellation_return', quantity: returned, actorId: req.auth!.accountId, reason: req.body.reason, operationKey: `cancel:return:${order._id}:${key}` }], { session });
+            if (restored.matchedCount !== 1) throw new HttpError(409, 'Produto alterado durante o cancelamento.', 'STOCK_CHANGED');
+            await StockMovement.create([{ tenantId: req.tenant!._id, orderId: order._id, productId: key, type: 'cancellation_return', quantity: returned, actorId: req.auth!.accountId, reason: req.body.reason, operationKey: `cancel:return:${order._id}:${key}` }], { session });
           }
-          if (lost > 0) await StockMovement.create([{ tenantId: req.tenant!._id, orderId: order._id, productId: product._id, type: 'cancellation_loss', quantity: lost, actorId: req.auth!.accountId, reason: req.body.reason, operationKey: `cancel:loss:${order._id}:${key}` }], { session });
-          cancellationItems.push({ productId: product._id, productName: itemDemand.name, orderedQuantity: itemDemand.quantity, returnedQuantity: returned, lostQuantity: lost });
+          if (lost > 0) await StockMovement.create([{ tenantId: req.tenant!._id, orderId: order._id, productId: key, type: 'cancellation_loss', quantity: lost, actorId: req.auth!.accountId, reason: req.body.reason, operationKey: `cancel:loss:${order._id}:${key}` }], { session });
+          cancellationItems.push({ productId: key, productName: itemDemand.name, orderedQuantity: itemDemand.quantity, returnedQuantity: returned, lostQuantity: lost, pendingQuantity: pending });
         }
-        order.cancellation = { reason: req.body.reason, stockDisposition: trackedIds.size === 0 ? 'not_applicable' : req.body.stockDisposition, items: cancellationItems, actorId: req.auth!.accountId, createdAt: new Date() };
+        order.cancellation = { reason: req.body.reason, stockDisposition: debits.size === 0 ? 'not_applicable' : req.body.stockDisposition, items: cancellationItems, actorId: req.auth!.accountId, createdAt: new Date() };
         if (Number(order.paid_amount_cents || 0) > Number(order.refunded_amount_cents || 0)) order.payment_status = 'refund_pending';
       }
       order.status = req.body.status;
@@ -1159,6 +1179,7 @@ router.put('/products/:id', requireCsrf, requirePermission('catalog:write'), val
     }
     await validateComboReferences(req.tenant!._id, merged, req.params.id, session);
     const update: Record<string, unknown> = productMoneyFields(merged);
+    if (req.body.esgotado !== undefined && req.body.esgotado !== before.esgotado) update.esgotado_automatico = false;
     const product = await Product.findOneAndUpdate({ _id: req.params.id, tenantId: req.tenant!._id, updatedAt: before.updatedAt }, { $set: update }, { returnDocument: 'after', runValidators: true, session }).lean();
     if (!product) throw new HttpError(409, 'Este produto mudou durante o salvamento. Reabra o cadastro e tente novamente.', 'STALE_PRODUCT_UPDATE');
     await audit(req, { action: 'PRODUCT_UPDATED', targetType: 'Product', targetId: req.params.id, before, after: product }, session);
@@ -1191,6 +1212,7 @@ async function toggleProduct(req: Request<Record<string, string>>, field: 'ativo
     await validateComboReferences(req.tenant!._id, parsed, product._id.toString(), session);
   }
   product.set(field, !product.get(field));
+  if (field === 'esgotado') product.esgotado_automatico = false;
   await product.save({ session });
   await audit(req, { action: field === 'ativo' ? 'PRODUCT_ACTIVE_TOGGLED' : 'PRODUCT_SOLD_OUT_TOGGLED', targetType: 'Product', targetId: product._id.toString(), after: { [field]: product.get(field) } }, session);
   return product;

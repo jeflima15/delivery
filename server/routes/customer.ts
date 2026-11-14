@@ -53,6 +53,10 @@ const orderSchema = z.object({
 
 router.post('/orders', requireSession, requireCsrf, securityRateLimit({ namespace: 'create-order', limit: 30, windowMs: 5 * 60_000 }), validateBody(orderSchema), asyncRoute(async (req, res) => {
   const accountId = assertCustomerTenant(req);
+  const expectedAccountId = req.get('x-checkout-account-id');
+  if (expectedAccountId !== undefined && expectedAccountId !== accountId.toString()) {
+    throw new HttpError(409, 'Entre novamente na conta usada nesta tentativa.', 'CHECKOUT_ACCOUNT_CHANGED');
+  }
   const key = req.get('idempotency-key');
   if (!key || key.length < 16 || key.length > 128) throw new HttpError(400, 'Idempotency-Key obrigatoria.', 'IDEMPOTENCY_KEY_REQUIRED');
   const result = await createAuthoritativeOrder(req.tenant!._id, accountId, key, req.body, {

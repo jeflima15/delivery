@@ -9,6 +9,7 @@ Registrar as fronteiras que todas as areas devem respeitar. Detalhes permanecem 
 - Rotas de loja recebem `slug`; `server/middleware/tenant.ts` resolve o `Tenant` e deriva `tenantId`. Body, query e headers nunca sao autoridade para tenant.
 - Consultas e mutacoes operacionais filtram por `tenantId` e pelo identificador do recurso. Sessao administrativa tambem exige membership ativa e permissao de `server/domain/permissions.ts`.
 - Cliente, lojista e Master usam sessoes separadas em cookies HttpOnly. Mutacoes autenticadas exigem CSRF; Master exige `platform_super_admin` e MFA verificado.
+- Replay de checkout valida tambem a conta dona do pedido; reposicao exige baixa registrada. Semantica de tempo e contratos futuros de marketplaces ficam no ADR 0003.
 - O navegador envia escolhas de compra. Catalogo, disponibilidade, estoque, cupom, frete, fidelidade e totais em centavos sao recalculados no servidor.
 - Dados privados nao entram em DTOs publicos, rastreio publico, push ou logs. Uploads sao assinados pelo backend para caminho gerado por tenant.
 - Master e deliberadamente global em `/api/master`; acesso a uma loja continua tenant-scoped, inclusive durante suporte por impersonacao.

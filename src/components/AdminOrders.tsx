@@ -1,3 +1,4 @@
+import { storeDateKey, shiftDateKey } from '../lib/storeClock';
 import CashSessionDialog from './tenant-admin/CashSessionDialog';
 import React, { useState, useEffect } from 'react';
 import {
@@ -32,7 +33,7 @@ import { paymentMethodLabel } from '../lib/paymentMethods';
 import { preorderLabel } from './PreorderSummary';
 import { AdminPreorderSummary, AdminPreorderActions, preorderPayment } from './tenant-admin/AdminPreorderDetails';
 import RescheduleOrder from './tenant-admin/RescheduleOrder';
-import { useTenantAdminApi } from './tenant-admin/TenantAdminContext';
+import { useTenantTimezone, useTenantAdminApi } from './tenant-admin/TenantAdminContext';
 import ComboComposition from './ComboComposition';
 import { cn } from '../lib/utils';
 import { useKdsDisplay } from '../hooks/useKdsDisplay';
@@ -73,6 +74,7 @@ export default function AdminOrders({
   permissions = [],
 }: AdminOrdersProps) {
   const api = useTenantAdminApi();
+  const timezone = useTenantTimezone();
   const effectiveSlug = slug || api.slug;
   const [pedidos, setPedidos] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -228,7 +230,8 @@ export default function AdminOrders({
       setCancelLoading(true);
       const data = await api.updateOrderStatus(selectedOrder._id, 'Cancelado', cancelReason, { stockDisposition: cancelStockDisposition });
       if (data.success) {
-        showToast('Pedido cancelado e estoque registrado.', 'success');
+        const pending = data.order?.cancellation?.items?.some((item: { pendingQuantity?: number }) => Number(item.pendingQuantity || 0) > 0);
+        showToast(pending ? 'Pedido cancelado. Estoque pendente de revisao manual.' : 'Pedido cancelado. Estoque tratado conforme as baixas registradas.', pending ? 'info' : 'success');
         setIsCancelModalOpen(false);
         setSelectedOrder(null);
         fetchPedidos();
@@ -432,11 +435,7 @@ export default function AdminOrders({
     return paymentMethodLabel(method);
   };
 
-  const localDateKey = (offsetDays = 0) => {
-    const date = new Date();
-    date.setDate(date.getDate() + offsetDays);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-  };
+  const localDateKey = (offsetDays = 0) => shiftDateKey(storeDateKey(new Date(), timezone), offsetDays);
 
   const preorderPaymentLabel = (pedido: any) => {
     const paid = Math.max(0, Number(pedido.paid_amount_cents || 0) - Number(pedido.refunded_amount_cents || 0));
@@ -561,6 +560,7 @@ export default function AdminOrders({
   const formatarDataHora = (dataString: string) => {
     if (!dataString) return '-';
     return new Date(dataString).toLocaleTimeString('pt-BR', {
+      timeZone: timezone,
       hour: '2-digit',
       minute: '2-digit'
     });
@@ -578,13 +578,13 @@ export default function AdminOrders({
     if (selectedOrder.historico_status && selectedOrder.historico_status.length > 0) {
       const record = selectedOrder.historico_status.find((h: any) => h.status === status);
       if (record && record.data) {
-        return new Date(record.data).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+        return new Date(record.data).toLocaleTimeString('pt-BR', { timeZone: timezone, hour: '2-digit', minute: '2-digit' });
       }
     }
     if (isPendente(status) && selectedOrder.createdAt)
-      return new Date(selectedOrder.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      return new Date(selectedOrder.createdAt).toLocaleTimeString('pt-BR', { timeZone: timezone, hour: '2-digit', minute: '2-digit' });
     if (status === selectedOrder.status && selectedOrder.updatedAt)
-      return new Date(selectedOrder.updatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+      return new Date(selectedOrder.updatedAt).toLocaleTimeString('pt-BR', { timeZone: timezone, hour: '2-digit', minute: '2-digit' });
     return null;
   };
 
@@ -715,7 +715,7 @@ export default function AdminOrders({
               {lastFetchTime && (
                 <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 ml-2">
                   <RefreshCw className="h-3 w-3" />
-                  {lastFetchTime.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  {lastFetchTime.toLocaleTimeString('pt-BR', { timeZone: timezone, hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                 </span>
               )}
             </p>
@@ -1899,7 +1899,7 @@ export default function AdminOrders({
                     Registrar como perda
                   </label>
                 </div>
-                <p className="mt-1.5 text-[10px] text-slate-500">Use perda se o preparo já começou e os ingredientes não podem voltar ao estoque.</p>
+                <p className="mt-1.5 text-[10px] text-slate-500">A devolução usa somente as baixas registradas. Produtos excluídos ou com controle desativado ficam pendentes de revisão. Use perda quando os itens não puderem voltar.</p>
               </fieldset>
             </div>
 

@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
+import { DEFAULT_STORE_TIMEZONE, isValidTimezone } from '../../src/lib/storeClock.js';
 import Tenant from '../models/Tenant.js';
 import SlugHistory from '../models/SlugHistory.js';
 import { normalizeSlug } from '../domain/slug.js';
@@ -26,6 +27,8 @@ export async function resolveTenant(req: Request, res: Response, next: NextFunct
       throw new HttpError(423, 'Esta loja esta temporariamente indisponivel.', 'TENANT_UNAVAILABLE');
     }
 
+    tenant.timezone ||= DEFAULT_STORE_TIMEZONE;
+    if (!isValidTimezone(tenant.timezone)) throw new HttpError(409, 'Fuso horario da loja invalido. Solicite a correcao do cadastro.', 'INVALID_STORE_TIMEZONE');
     req.tenant = tenant as unknown as Express.Request['tenant'];
     next();
   } catch (error) {

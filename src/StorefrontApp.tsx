@@ -23,7 +23,6 @@ import Home from './components/Home';
 import CartDrawer from './components/CartDrawer';
 import { cartConfigurationKey, isComboProduct } from './lib/combo';
 import { loadProductDetails, mergeProductDetails, reconcileCartProductAvailability } from './lib/productDetails';
-import { computeIsStoreOpen } from './lib/storeUtils';
 import type { CartItem, Category, HomeBlock, Product } from './types/storefront';
 
 function isStoredCartItem(value: unknown): value is CartItem {
@@ -184,12 +183,12 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
     whatsapp: '',
     theme: DEFAULT_STORE_THEME,
   });
-  const isStoreOpen = typeof storeInfo.live_is_open === 'boolean' ? storeInfo.live_is_open : computeIsStoreOpen(storeInfo);
+  const isStoreOpen = typeof storeInfo.live_is_open === 'boolean' ? storeInfo.live_is_open : storeInfo.is_open === true;
   const storeInfoLive = React.useMemo(() => ({ ...storeInfo, is_open: isStoreOpen }), [storeInfo, isStoreOpen]);
   const storeStatus = storeInfo.preorders?.enabled && storeInfo.preorders.salesMode !== 'immediate_only'
     && (storeInfo.preorders.salesMode === 'scheduled_only' || !isStoreOpen)
     ? { text: storeInfo.preorders.acceptingPreorders ? 'Aceitando encomendas' : 'Novas encomendas pausadas', tone: storeInfo.preorders.acceptingPreorders ? 'success' : 'error' }
-    : getStoreStatus(storeInfoLive);
+    : storeInfo.statusText ? { text: storeInfo.statusText, tone: isStoreOpen ? 'success' : 'danger' } : getStoreStatus(storeInfoLive);
   const [banner, setBanner] = useState({ ativo: false, texto: '' });
   const [isScrolled, setIsScrolled] = useState(false);
   const isLoyaltyActive = storeInfo?.fidelidade_ativa === true;
@@ -338,30 +337,40 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchAppCore = async () => {
       try {
         if (!tenantSlug) throw new Error('Loja nao informada');
         const response = await fetch(`/api/public/stores/${encodeURIComponent(tenantSlug)}/store`);
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload?.error?.message || 'Loja indisponivel');
+        if (cancelled) return;
         const resolvedTheme = applyStoreTheme(payload.settings?.theme);
         const settings = payload.settings || {};
-        setStoreInfo({ ...settings, theme: resolvedTheme, is_open: settings.is_open !== false, tempo_entrega: settings.tempo_entrega || '45 min' });
+        setStoreInfo((current: any) => {
+          const newerStatus = current.tenantSlug === tenantSlug && current.serverTime
+            && settings.serverTime && current.serverTime >= settings.serverTime;
+          if (newerStatus) return { ...settings, ...current, theme: resolvedTheme };
+          return { ...settings, tenantSlug, live_is_open: settings.is_open === true,
+            theme: resolvedTheme, tempo_entrega: settings.tempo_entrega || '45 min' };
+        });
         setBanner({ ativo: settings.banner_ativo === true, texto: settings.banner_texto || '' });
         setCategories(payload.categories || []);
         setProducts(payload.products || []);
         setHomeBlocks(payload.blocks || []);
 
       } catch (err) {
+        if (cancelled) return;
         console.error('Fatal erro orchestration App:', err);
         setStoreNotFound(true);
         applyStoreTheme(DEFAULT_STORE_THEME);
       } finally {
-        setIsConfigLoaded(true); // O loading da UX inteira some apenas aqui
+        if (!cancelled) setIsConfigLoaded(true); // O loading da UX inteira some apenas aqui
       }
     };
 
     fetchAppCore();
+    return () => { cancelled = true; };
   }, [tenantSlug]);
 
   useEffect(() => {
@@ -372,7 +381,14 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
         const response = await fetch(`/api/public/stores/${encodeURIComponent(tenantSlug)}/status`, { cache: 'no-store' });
         const payload = await response.json();
         if (!cancelled && response.ok && payload.success) {
-          setStoreInfo((current: any) => ({ ...current, live_is_open: payload.is_open !== false, mensagem_fechado: payload.message || current.mensagem_fechado, ...(payload.preorders ? { preorders: payload.preorders } : {}) }));
+          setStoreInfo((current: any) => {
+            if (current.tenantSlug === tenantSlug && current.serverTime && payload.serverTime
+              && current.serverTime > payload.serverTime) return current;
+            return { ...(current.tenantSlug === tenantSlug ? current : {}), tenantSlug,
+              serverTime: payload.serverTime, timezone: payload.timezone, statusText: payload.statusText,
+              live_is_open: payload.is_open === true, mensagem_fechado: payload.message || current.mensagem_fechado,
+              ...(payload.preorders ? { preorders: payload.preorders } : {}) };
+          });
         }
       } catch {
         // The cached catalog state remains a safe visual fallback; checkout validates again on the server.
@@ -1297,7 +1313,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
           onClose={() => setIsCheckoutOpen(false)}
           user={user}
           cart={displayCart}
-          storeConfig={cartDrawerDataForCheckout?.storeConfig}
+          storeConfig={{ ...cartDrawerDataForCheckout?.storeConfig, ...storeInfoLive }}
           isLoyaltyActive={isLoyaltyActive}
           finalShippingFee={cartDrawerDataForCheckout?.finalShippingFee}
           deliveryMethod={cartDrawerDataForCheckout?.deliveryMethod}
@@ -1313,6 +1329,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
           onRequirePassword={() => {
             setIsConfirmPasswordModalOpen(true);
           }}
+          onReauthenticationRequired={() => openCustomerAccess('checkout')}
           onAvailabilityError={handleCheckoutAvailabilityError}
           onOrderSuccess={(tracking) => {
             setRemovedCart(null);

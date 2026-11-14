@@ -34,6 +34,7 @@ Manter bootstrap HTTP, banco, autenticacao compartilhada, sessoes, cookies, CSRF
 - Express 5 usa `@types/express` 5. O adaptador `asyncRoute` preserva o tipo de parametros; APIs usam parametros nomeados escalares, e wildcards devem declarar explicitamente `string[]`.
 - `npm run lint` usa descoberta automatica de TS/TSX/JS/MJS; exclusoes especificas de artefatos ficam em `eslint.config.mjs`. Nao manter listas manuais no comando ou na CI.
 - CSP do Express, preview e headers estaticos da Vercel deve permanecer equivalente. Fontes Google, OpenFreeMap, Storage e QR possuem origens limitadas; scripts nao permitem inline/eval e workers permitem apenas self/blob. Estilo de mapa personalizado exige revisao das origens utilizadas.
+- `resolveTenant` valida o fuso IANA. Ausencia legada usa America/Sao_Paulo; valor invalido retorna 409 controlado e exige correcao no Master. Cadastro/edicao do tenant validam o fuso antes de persistir.
 - Logs recebem `requestId`; auditoria remove chaves sensiveis. Nao registrar body de auth, PII completa ou credenciais.
 - CI usa Node 24 e executa typecheck, lint, testes, build, auditoria de dependencias, secret scanning e E2E.
 - Documentos existentes sao detalhamento; este arquivo e mapa. Divergencias devem ser resolvidas pelo codigo atual e registradas aqui ou em ADR quando duraveis.

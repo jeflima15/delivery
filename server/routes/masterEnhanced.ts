@@ -1,3 +1,4 @@
+import { isValidTimezone } from '../../src/lib/storeClock.js';
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import crypto from 'node:crypto';
@@ -176,7 +177,7 @@ router.get('/tenants/:id', asyncRoute(async (req, res) => {
   res.json({ success: true, tenant, subscription, invoices, memberships, invitations, metrics: { ...metrics, averageOrderCents: metrics.orders ? Math.round(metrics.gmvCents / metrics.orders) : 0, customers, products }, orderSeries: orderSeries.map((item) => ({ date: item._id, orders: item.orders, gmvCents: item.gmvCents })), activities: activities.map(formatActivity) });
 }));
 
-const tenantUpdateSchema = z.object({ legalName: z.string().min(2).max(200), displayName: z.string().min(2).max(120), owner: z.object({ name: z.string().min(2), email: z.string().email(), phone: z.string().max(30).default('') }), timezone: z.string().min(3).max(80) });
+const tenantUpdateSchema = z.object({ legalName: z.string().min(2).max(200), displayName: z.string().min(2).max(120), owner: z.object({ name: z.string().min(2), email: z.string().email(), phone: z.string().max(30).default('') }), timezone: z.string().min(3).max(80).refine(isValidTimezone, 'Fuso horario invalido') });
 router.patch('/tenants/:id', requireCsrf, validateBody(tenantUpdateSchema), asyncRoute(async (req, res) => {
   const before = await Tenant.findById(req.params.id).lean();
   if (!before) throw new HttpError(404, 'Loja nao encontrada.', 'NOT_FOUND');

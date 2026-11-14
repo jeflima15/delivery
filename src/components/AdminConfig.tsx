@@ -10,7 +10,7 @@ import { cn } from '../lib/utils';
 import { useToast } from './Toast';
 import { DEFAULT_STORE_THEME, createStoreTheme, isValidHexColor } from '../lib/theme';
 import { BENEFIT_CARD_BRANDS } from '../lib/paymentMethods';
-import { useTenantAdminApi } from './tenant-admin/TenantAdminContext';
+import { useTenantTimezone, useTenantAdminApi } from './tenant-admin/TenantAdminContext';
 import { computeIsStoreOpen, isStorePaused, scheduleEndsNextDay } from '../lib/storeStatus';
 import NeighborhoodTierEditor from './tenant-admin/NeighborhoodTierEditor';
 import { validateEditorDeliveryTimes } from './tenant-admin/neighborhoodEditorHelpers';
@@ -88,6 +88,7 @@ export default function AdminConfig({
   catalogUrl?: string,
 }) {
   const api = useTenantAdminApi();
+  const timezone = useTenantTimezone();
   const [config, setConfig] = useState<any>(null);
   const [initialConfig, setInitialConfig] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -919,7 +920,7 @@ export default function AdminConfig({
                 <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 shadow-sm">
                   <div className="relative h-28 overflow-hidden bg-slate-200">
                     {config.capa_url ? <img src={config.capa_url} alt="Prévia da capa da loja" className="h-full w-full object-cover" /> : <div className="h-full w-full bg-linear-to-r from-slate-800 to-slate-900" />}
-                    <span className={cn('absolute right-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm', computeIsStoreOpen(config) ? 'bg-emerald-600' : 'bg-red-600')}>{computeIsStoreOpen(config) ? 'Aberto' : 'Fechado'}</span>
+                    <span className={cn('absolute right-2 top-2 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white shadow-sm', computeIsStoreOpen(config, new Date(), timezone) ? 'bg-emerald-600' : 'bg-red-600')}>{computeIsStoreOpen(config, new Date(), timezone) ? 'Aberto' : 'Fechado'}</span>
                   </div>
                   <div className="relative p-4 pt-0">
                     <div className="-mt-8 mb-3 flex items-end justify-between">

@@ -207,6 +207,11 @@ paths:
       parameters:
         - { name: slug, in: path, required: true, schema: { type: string } }
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 16 } }
+        - name: X-Checkout-Account-Id
+          in: header
+          required: false
+          description: Precondicao opcional comparada com a conta autenticada no servidor. Divergencia retorna CHECKOUT_ACCOUNT_CHANGED sem criar pedido.
+          schema: { type: string }
       requestBody:
         required: true
         content:

@@ -223,7 +223,7 @@ export class TenantAdminApi {
     if (!response.ok) await readJson(response);
     return response.blob();
   }
-  updateOrderStatus(id: string, status: string, reason?: string, stock?: { stockDisposition?: 'return' | 'loss' | 'mixed' | 'not_applicable'; stockReturns?: Array<{ productId: string; returnQuantity: number }> }) { return this.request<{ success: true; order: TenantEntity }>(`/orders/${id}/status`, this.json('PATCH', { status, ...(reason ? { reason } : {}), ...stock })); }
+  updateOrderStatus(id: string, status: string, reason?: string, stock?: { stockDisposition?: 'return' | 'loss' | 'mixed' | 'not_applicable'; stockReturns?: Array<{ productId: string; returnQuantity: number }> }) { return this.request<{ success: true; order: TenantEntity & { cancellation?: { items?: Array<{ pendingQuantity?: number }> } } }>(`/orders/${id}/status`, this.json('PATCH', { status, ...(reason ? { reason } : {}), ...stock })); }
   registerOrderPrint(id: string) { return this.request<{ success: true; kind: 'first_print' | 'reprint'; printCount: number }>(`/orders/${id}/print-events`, this.json('POST')); }
   recordOrderPayment(id: string, payload: { type: 'payment' | 'refund'; amountCents: number; method: string; note?: string; operationId?: string }) { return this.request<{ success: true; order: TenantEntity }>(`/orders/${id}/payments`, this.json('POST', payload)); }
   getCurrentCash() { return this.request<{ success: true; cash: TenantEntity | null; expectedByMethod: Record<string, number> }>('/cash/current'); }

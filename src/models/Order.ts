@@ -170,7 +170,7 @@ const OrderSchema = new mongoose.Schema({
   cancellation: {
     reason: String,
     stockDisposition: { type: String, enum: ['return', 'loss', 'mixed', 'not_applicable'] },
-    items: [{ productId: mongoose.Schema.Types.ObjectId, productName: String, orderedQuantity: Number, returnedQuantity: Number, lostQuantity: Number }],
+    items: [{ productId: mongoose.Schema.Types.ObjectId, productName: String, orderedQuantity: Number, returnedQuantity: Number, lostQuantity: Number, pendingQuantity: Number }],
     actorId: { type: mongoose.Schema.Types.ObjectId, ref: 'AdminAccount' },
     createdAt: Date,
   },

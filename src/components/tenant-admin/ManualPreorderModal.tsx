@@ -1,10 +1,11 @@
+import { storeDateKey, shiftDateKey } from '../../lib/storeClock';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ImagePlus, Loader2, MapPin, MessageCircle, Search, Trash2, Truck, UserRound, WalletCards, X } from 'lucide-react';
 import { formatWhatsAppAppLink } from '../../lib/formatters';
 import { formatOrderReference } from '../../lib/orderReference';
 import { paymentMethodLabel } from '../../lib/paymentMethods';
 import { supabase } from '../../lib/supabase';
-import { useTenantAdminApi } from './TenantAdminContext';
+import { useTenantTimezone, useTenantAdminApi } from './TenantAdminContext';
 
 type StoredImage = { bucket: string; path: string; preview: string };
 type ManualOrderForm = {
@@ -32,21 +33,17 @@ type ManualOrderForm = {
   receivedMethod: string;
 };
 
-const localDate = (offsetDays = 1) => {
-  const date = new Date();
-  date.setDate(date.getDate() + offsetDays);
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-};
+const localDate = (timezone: string, offsetDays = 1) => shiftDateKey(storeDateKey(new Date(), timezone), offsetDays);
 
 const dateLabel = (value: string) => new Date(`${value}T12:00:00`).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' });
-const defaultForm = (): ManualOrderForm => ({
-  customerName: '', customerPhone: '', itemName: 'Encomenda personalizada', description: '', date: localDate(), startsAt: '',
+const defaultForm = (timezone: string): ManualOrderForm => ({
+  customerName: '', customerPhone: '', itemName: 'Encomenda personalizada', description: '', date: localDate(timezone), startsAt: '',
   deliveryType: 'pickup', deliveryAddressMode: 'postal_code', deliveryAddress: '', deliveryPostalCode: '', deliveryStreet: '',
   deliveryNumber: '', deliveryComplement: '', deliveryDistrict: '', deliveryCity: '', deliveryState: '', deliveryReference: '',
   itemPrice: '', shipping: '0,00', paymentMethod: 'pix', received: '0,00', receivedMethod: 'pix',
 });
-const restoreForm = (saved: Partial<ManualOrderForm>): ManualOrderForm => ({
-  ...defaultForm(),
+const restoreForm = (saved: Partial<ManualOrderForm>, timezone: string): ManualOrderForm => ({
+  ...defaultForm(timezone),
   ...saved,
   startsAt: '',
   deliveryAddressMode: saved.deliveryAddressMode || (saved.deliveryAddress && !saved.deliveryPostalCode ? 'manual' : 'postal_code'),
@@ -90,12 +87,13 @@ async function toWebp(file: File) {
 
 export default function ManualPreorderModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (order: any) => void }) {
   const api = useTenantAdminApi();
+  const timezone = useTenantTimezone();
   const draftKey = `podevir_manual_preorder_draft_${api.slug}`;
   const [form, setForm] = useState<ManualOrderForm>(() => {
     try {
       const saved = localStorage.getItem(draftKey);
-      return saved ? restoreForm(JSON.parse(saved)) : defaultForm();
-    } catch { return defaultForm(); }
+      return saved ? restoreForm(JSON.parse(saved), timezone) : defaultForm(timezone);
+    } catch { return defaultForm(timezone); }
   });
   const [setup, setSetup] = useState<any>(null);
   const [nextAvailable, setNextAvailable] = useState<{ date: string; startTime: string; endTime: string } | null>(null);
@@ -230,7 +228,7 @@ export default function ManualPreorderModal({ open, onClose, onCreated }: { open
   const discardDraft = () => {
     images.forEach((image) => URL.revokeObjectURL(image.preview));
     setImages([]); setCreated(null); setError(''); setSetup(null); setNextAvailable(null); setOperationId(crypto.randomUUID());
-    setForm(defaultForm());
+    setForm(defaultForm(timezone));
     try { localStorage.removeItem(draftKey); } catch { /* armazenamento pode estar bloqueado */ }
   };
 
@@ -269,7 +267,7 @@ export default function ManualPreorderModal({ open, onClose, onCreated }: { open
         </div></section>
 
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><div className="mb-4 flex items-center gap-2"><div className="grid h-8 w-8 place-items-center rounded-lg bg-blue-50 text-blue-700"><Truck className="h-4 w-4" /></div><div><h3 className="text-sm font-black text-slate-900">Entrega ou retirada</h3><p className="text-xs text-slate-500">Escolha quando e como o cliente receberá.</p></div></div><div className="grid gap-4 sm:grid-cols-2">
-          <label className="text-sm font-semibold text-slate-700">Data<input type="date" required value={form.date} min={localDate(0)} onChange={(e) => setForm({ ...form, date: e.target.value, startsAt: '' })} className={inputClass} /></label>
+          <label className="text-sm font-semibold text-slate-700">Data<input type="date" required value={form.date} min={localDate(timezone, 0)} onChange={(e) => setForm({ ...form, date: e.target.value, startsAt: '' })} className={inputClass} /></label>
           <label className="text-sm font-semibold text-slate-700">Horário<select required value={form.startsAt} onChange={(e) => setForm({ ...form, startsAt: e.target.value })} className={inputClass} disabled={loadingSlots}>{loadingSlots ? <option>Consultando agenda...</option> : setup?.slots?.length ? setup.slots.map((slot: any) => <option key={slot.startsAt} value={slot.startsAt}>{slot.startTime} às {slot.endTime}</option>) : <option value="">Nenhum horário disponível</option>}</select></label>
           {!loadingSlots && setup && !setup.slots?.length && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-900 sm:col-span-2"><p>{setup.availabilityMessage || 'Não há horários disponíveis nesta data.'}</p>{nextAvailable && <button type="button" onClick={() => setForm({ ...form, date: nextAvailable.date, startsAt: '' })} className="mt-2 block font-bold text-amber-950 underline">Próxima disponibilidade: {dateLabel(nextAvailable.date)}, {nextAvailable.startTime} às {nextAvailable.endTime}</button>}</div>}
           <fieldset className="sm:col-span-2"><legend className="text-sm font-semibold text-slate-700">Como será entregue?</legend><div className="mt-2 grid grid-cols-2 gap-2 sm:flex">{setup?.logisticsOptions?.allowPickup !== false && <button type="button" onClick={() => setForm({ ...form, deliveryType: 'pickup' })} className={`min-h-11 rounded-xl border px-5 text-sm font-bold ${form.deliveryType === 'pickup' ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-600' : 'border-slate-200 bg-white text-slate-600'}`}>Retirada na loja</button>}{setup?.logisticsOptions?.allowDelivery !== false && <button type="button" onClick={() => setForm({ ...form, deliveryType: 'delivery' })} className={`min-h-11 rounded-xl border px-5 text-sm font-bold ${form.deliveryType === 'delivery' ? 'border-emerald-600 bg-emerald-50 text-emerald-800 ring-1 ring-emerald-600' : 'border-slate-200 bg-white text-slate-600'}`}>Entrega no endereço</button>}</div></fieldset>

@@ -1,3 +1,4 @@
+import { storeDateKey, shiftDateKey } from '../lib/storeClock';
 import React, { useEffect, useState } from 'react';
 import {
   UserRound,
@@ -21,7 +22,7 @@ import {
   Mail,
 } from 'lucide-react';
 import { useToast } from './Toast';
-import { useTenantAdminApi } from './tenant-admin/TenantAdminContext';
+import { useTenantTimezone, useTenantAdminApi } from './tenant-admin/TenantAdminContext';
 import { downloadBlob } from '../lib/download';
 import { formatOrderReference } from '../lib/orderReference';
 import { formatWhatsAppLink } from '../lib/formatters';
@@ -30,13 +31,8 @@ import { getOrderStatusLabel } from '../lib/orderStatus';
 const money = (value: unknown) =>
   Number(value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-const date = (value: unknown) =>
-  value ? new Date(String(value)).toLocaleDateString('pt-BR') : 'Sem compra';
-
-const localDate = (value: Date) =>
-  `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(
-    value.getDate()
-  ).padStart(2, '0')}`;
+const date = (value: unknown, timezone: string) =>
+  value ? new Date(String(value)).toLocaleDateString('pt-BR', { timeZone: timezone }) : 'Sem compra';
 
 const segments = [
   ['all', 'Todos'],
@@ -50,10 +46,10 @@ const segments = [
 
 export default function AdminClientes({ token }: { token: string; onUnauthorized: () => void }) {
   const api = useTenantAdminApi();
+  const timezone = useTenantTimezone();
   const { showToast } = useToast();
-  const today = new Date();
-  const monthAgo = new Date(today);
-  monthAgo.setDate(monthAgo.getDate() - 29);
+  const today = storeDateKey(new Date(), timezone);
+  const monthAgo = shiftDateKey(today, -29);
 
   const [clientes, setClientes] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>({});
@@ -63,7 +59,7 @@ export default function AdminClientes({ token }: { token: string; onUnauthorized
   const [search, setSearch] = useState('');
   const [segment, setSegment] = useState('all');
   const [page, setPage] = useState(1);
-  const [period, setPeriod] = useState({ from: localDate(monthAgo), to: localDate(today) });
+  const [period, setPeriod] = useState({ from: monthAgo, to: today });
 
   const [selected, setSelected] = useState<any>(null);
   const [details, setDetails] = useState<any>(null);
@@ -289,7 +285,7 @@ export default function AdminClientes({ token }: { token: string; onUnauthorized
       </div>
 
       <section className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4">
-        <div><p className="mb-2 text-sm font-semibold text-slate-800">Período das novas compras</p><div className="flex gap-2">{[7, 30, 90].map(days => <button key={days} type="button" onClick={() => { const end = new Date(); const start = new Date(end); start.setDate(start.getDate() - days); setPeriod({ from: localDate(start), to: localDate(end) }); setPage(1); }} className="min-h-10 rounded-lg border px-3 text-sm">{days} dias</button>)}</div></div>
+        <div><p className="mb-2 text-sm font-semibold text-slate-800">Período das novas compras</p><div className="flex gap-2">{[7, 30, 90].map(days => <button key={days} type="button" onClick={() => { const end = storeDateKey(new Date(), timezone); setPeriod({ from: shiftDateKey(end, -days), to: end }); setPage(1); }} className="min-h-10 rounded-lg border px-3 text-sm">{days} dias</button>)}</div></div>
         <label className="text-xs font-medium text-slate-600">De<input type="date" value={period.from} max={period.to} onChange={event => { if (event.target.value) { setPeriod(current => ({ ...current, from: event.target.value })); setPage(1); } }} className="mt-1 block min-h-10 rounded-lg border px-3 text-sm" /></label>
         <label className="text-xs font-medium text-slate-600">Até<input type="date" value={period.to} min={period.from} onChange={event => { if (event.target.value) { setPeriod(current => ({ ...current, to: event.target.value })); setPage(1); } }} className="mt-1 block min-h-10 rounded-lg border px-3 text-sm" /></label>
         <p className="w-full text-xs text-slate-500">“Novos no período” e o segmento Novos usam as datas acima. Total comprado, recorrência e histórico consideram todo o relacionamento com a loja. A exportação acompanha os filtros da lista.</p>
@@ -532,7 +528,7 @@ export default function AdminClientes({ token }: { token: string; onUnauthorized
                     </div>
                     <div>
                       <p className="text-slate-400 text-[10px]">Última Compra</p>
-                      <p className="font-medium text-slate-700">{date(client.ultima_compra)}</p>
+                      <p className="font-medium text-slate-700">{date(client.ultima_compra, timezone)}</p>
                     </div>
                   </div>
 
@@ -624,7 +620,7 @@ export default function AdminClientes({ token }: { token: string; onUnauthorized
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <div>
                             <span className="font-medium text-slate-800">
-                              {date(client.ultima_compra)}
+                              {date(client.ultima_compra, timezone)}
                             </span>
                             <span className="block text-[10px] text-slate-400">
                               {client.dias_desde_ultima_compra == null
@@ -816,6 +812,7 @@ function Pagination({ page, pages, total, onPage }: any) {
 }
 
 function CustomerDrawer({ selected, details, onClose, onOpenPoints }: any) {
+  const timezone = useTenantTimezone();
   const metrics = details?.metrics || {};
 
   return (
@@ -896,14 +893,14 @@ function CustomerDrawer({ selected, details, onClose, onOpenPoints }: any) {
                 <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-2.5">
                   <p className="text-[10px] font-medium text-slate-500">Primeira Compra</p>
                   <p className="mt-0.5 text-xs font-semibold text-slate-800">
-                    {date(metrics.firstPurchase)}
+                    {date(metrics.firstPurchase, timezone)}
                   </p>
                 </div>
 
                 <div className="rounded-xl border border-slate-200/80 bg-slate-50 p-2.5">
                   <p className="text-[10px] font-medium text-slate-500">Última Compra</p>
                   <p className="mt-0.5 text-xs font-semibold text-slate-800">
-                    {date(metrics.lastPurchase)}
+                    {date(metrics.lastPurchase, timezone)}
                   </p>
                 </div>
 
@@ -996,7 +993,7 @@ function CustomerDrawer({ selected, details, onClose, onOpenPoints }: any) {
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-500 mt-0.5">
-                            {new Date(order.createdAt).toLocaleString('pt-BR')}
+                            {new Date(order.createdAt).toLocaleString('pt-BR', { timeZone: timezone })}
                           </p>
                         </div>
                         <span className="font-bold text-slate-900">

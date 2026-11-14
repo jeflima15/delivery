@@ -1,3 +1,4 @@
+import { storeDateKey, shiftDateKey } from '../lib/storeClock';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
@@ -23,33 +24,18 @@ import {
 } from 'lucide-react';
 import { paymentMethodLabel } from '../lib/paymentMethods';
 import { downloadBlob } from '../lib/download';
-import { useTenantAdminApi } from './tenant-admin/TenantAdminContext';
+import { useTenantTimezone, useTenantAdminApi } from './tenant-admin/TenantAdminContext';
 import { useToast } from './Toast';
 
 const money = (value: unknown) =>
   Number(value || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-const localDate = (date: Date) =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-    date.getDate()
-  ).padStart(2, '0')}`;
-
-function presetDates(id: string) {
-  const to = new Date();
-  const from = new Date(to);
-  if (id === 'today') {
-    // mesmo dia
-  } else if (id === 'yesterday') {
-    from.setDate(from.getDate() - 1);
-    to.setDate(to.getDate() - 1);
-  } else if (id === '7days') {
-    from.setDate(from.getDate() - 6);
-  } else if (id === '30days') {
-    from.setDate(from.getDate() - 29);
-  } else if (id === 'month') {
-    from.setDate(1);
-  }
-  return { from: localDate(from), to: localDate(to) };
+function presetDates(id: string, timezone: string) {
+  const today = storeDateKey(new Date(), timezone);
+  const to = id === 'yesterday' ? shiftDateKey(today, -1) : today;
+  const offsets: Record<string, number> = { '7days': -6, '30days': -29 };
+  const from = id === 'month' ? `${today.slice(0, 7)}-01` : shiftDateKey(to, offsets[id] || 0);
+  return { from, to };
 }
 
 function formatDatePtBR(isoDateStr: string) {
@@ -63,10 +49,11 @@ function formatDatePtBR(isoDateStr: string) {
 
 export default function AdminReports() {
   const api = useTenantAdminApi();
+  const timezone = useTenantTimezone();
   const { showToast } = useToast();
   const [tab, setTab] = useState<'overview' | 'products' | 'operation'>('overview');
   const [preset, setPreset] = useState('30days');
-  const [period, setPeriod] = useState(presetDates('30days'));
+  const [period, setPeriod] = useState(presetDates('30days', timezone));
   const [data, setData] = useState<any>({
     summary: null,
     products: null,
@@ -113,7 +100,7 @@ export default function AdminReports() {
 
   const setPresetPeriod = (id: string) => {
     setPreset(id);
-    setPeriod(presetDates(id));
+    setPeriod(presetDates(id, timezone));
   };
 
   const maxRevenue = useMemo(() => {
@@ -1055,7 +1042,7 @@ function SalesPrintReport({
           <p>
             Período: {formatDatePtBR(summary.period.from)} a {formatDatePtBR(summary.period.to)}
           </p>
-          <p>Relatório gerado em {new Date().toLocaleString('pt-BR')}</p>
+          <p>Relatório gerado em {new Date().toLocaleString('pt-BR', { timeZone: summary.period.timezone || 'America/Sao_Paulo' })}</p>
         </div>
       </header>
 

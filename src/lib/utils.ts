@@ -7,7 +7,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function getStoreStatus(storeInfo: any) {
-  return getStoreStatusDetails(storeInfo);
+  return getStoreStatusDetails(storeInfo, new Date(), storeInfo?.timezone);
 }
 
 export { computeIsStoreOpen, getStoreStatusDetails };

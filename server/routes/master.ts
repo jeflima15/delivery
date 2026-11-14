@@ -1,3 +1,4 @@
+import { isValidTimezone } from '../../src/lib/storeClock.js';
 import { Router } from 'express';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
@@ -56,7 +57,7 @@ const tenantSchema = z.object({
     email: z.string().trim().email(),
     phone: z.string().trim().max(30).optional().default(''),
   }),
-  timezone: z.string().default('America/Sao_Paulo'),
+  timezone: z.string().refine(isValidTimezone, 'Fuso horario invalido').default('America/Sao_Paulo'),
   status: z.enum(['onboarding', 'trial', 'active']).default('onboarding'),
 });
 

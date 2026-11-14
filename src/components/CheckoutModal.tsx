@@ -58,6 +58,7 @@ interface CheckoutModalProps {
   initialCutlery?: boolean;
   passwordVerified?: boolean;
   onRequirePassword?: () => void;
+  onReauthenticationRequired?: () => void;
   onAvailabilityError?: (details: unknown) => Promise<{ removedItems: number; removedOptions: number }>;
 }
 
@@ -97,6 +98,7 @@ export default function CheckoutModal({
   initialCutlery = false,
   passwordVerified = false,
   onRequirePassword,
+  onReauthenticationRequired,
   onAvailabilityError,
 }: CheckoutModalProps) {
   const subtotal = cart.reduce((sum, item) => sum + Number(item.is_resgate ? 0 : item.subtotal || 0), 0);
@@ -129,6 +131,9 @@ export default function CheckoutModal({
   const idempotencyKeyRef = React.useRef(globalThis.crypto.randomUUID());
   const lastRequest = React.useRef<any>(null);
   const [uncertainRequest, setUncertainRequest] = useState(false);
+  const checkoutAccountId = React.useRef(String(user?.id || user?._id || ''));
+  const [requiresReauthentication, setRequiresReauthentication] = useState(false);
+  const [attemptMessage, setAttemptMessage] = useState('');
   useUnsavedChanges(uncertainRequest);
   const cartSignature = JSON.stringify(cart.map(item => [item.configurationKey, item.produtoId, item.quantidade, item.subtotal, item.secureOptions, item.comboSelections, item.observacao]));
   const previousCart = React.useRef(cartSignature);
@@ -200,17 +205,12 @@ export default function CheckoutModal({
 
   const selectedPaymentLabel = (method = paymentMethod) => paymentMethodLabel(toOrderPaymentMethod(method));
 
+  const paymentMethodsKey = paymentOptions.filter((method) => method.active).map((method) => method.id).join(',');
   useEffect(() => {
-    if (storeConfig) {
-      if (storeConfig.pagamento_pix) setPaymentMethod('pix');
-      else if (creditCardEnabled) setPaymentMethod('cartao_credito');
-      else if (debitCardEnabled) setPaymentMethod('cartao_debito');
-      else if (storeConfig.pagamento_dinheiro) setPaymentMethod('dinheiro');
-      else if (storeConfig.pagamento_vale_alimentacao) setPaymentMethod('vale_alimentacao');
-      else if (storeConfig.pagamento_vale_refeicao) setPaymentMethod('vale_refeicao');
-      else setPaymentMethod('');
-    }
-  }, [storeConfig]);
+    if (lastRequest.current || completedRequest.current) return;
+    const enabled = paymentMethodsKey.split(',').filter(Boolean);
+    setPaymentMethod((current) => enabled.includes(current) ? current : enabled[0] || '');
+  }, [paymentMethodsKey, uncertainRequest]);
 
   useEffect(() => {
     quoteRequests.current.cancel();
@@ -377,6 +377,13 @@ export default function CheckoutModal({
     try {
       if (!tenantSlug) throw new Error('Loja inválida.');
       const api = customerApi(tenantSlug);
+      const session = await api.session();
+      if (!session.authenticated || !checkoutAccountId.current || String(session.user?.id || '') !== checkoutAccountId.current) {
+        setRequiresReauthentication(true);
+        setAttemptMessage('Entre novamente na mesma conta usada ao abrir este pedido para continuar com segurança.');
+        return;
+      }
+      setRequiresReauthentication(false);
       const addressId = accountAddressIdForCheckout(checkoutAddressData, user?.enderecos || []);
       const changeForCents = paymentMethod === 'dinheiro' && needsChange ? moneyInputToCents(troco) : undefined;
       if (changeForCents !== undefined && !Number.isFinite(changeForCents))
@@ -437,7 +444,7 @@ export default function CheckoutModal({
         cutlery,
       };
       if (!uncertainRequest) lastRequest.current = secureBody;
-      const data = await api.createOrder(lastRequest.current || secureBody, idempotencyKeyRef.current);
+      const data = await api.createOrder(lastRequest.current || secureBody, idempotencyKeyRef.current, checkoutAccountId.current);
       setUncertainRequest(false); lastRequest.current = null;
 
       if (data.success) {
@@ -502,9 +509,23 @@ export default function CheckoutModal({
         showToast(data?.error?.message || 'Erro ao processar pedido', 'error');
       }
     } catch (error) {
-      if (lastRequest.current && (!(error instanceof ApiError) || error.status >= 500 || error.status === 0)) {
+      const authenticationError = error instanceof ApiError && (error.status === 401 || error.status === 403);
+      const conflict = error instanceof ApiError && ['IDEMPOTENCY_CONFLICT', 'IDEMPOTENCY_PROCESSING', 'CHECKOUT_ACCOUNT_CHANGED'].includes(error.code);
+      const transportError = !(error instanceof ApiError) || error.status >= 500 || error.status === 0;
+      if (lastRequest.current && (uncertainRequest || authenticationError || conflict || transportError)) {
         setUncertainRequest(true);
-        showToast('Ainda não confirmamos o resultado. Confirme novamente para consultar a mesma tentativa.', 'info');
+        if (error instanceof ApiError && error.code === 'PASSWORD_REQUIRED_FOR_REDEMPTION') {
+          setAttemptMessage('Confirme sua senha para consultar esta tentativa com os mesmos dados.');
+          onRequirePassword?.();
+        } else if (authenticationError || error instanceof ApiError && error.code === 'CHECKOUT_ACCOUNT_CHANGED') {
+          setRequiresReauthentication(true);
+          setAttemptMessage('Entre novamente na mesma conta para consultar a tentativa anterior. Os dados do pedido estão preservados.');
+        } else if (conflict) {
+          setAttemptMessage('Não foi possível confirmar esta tentativa. Confira o resultado com a loja antes de iniciar outra compra.');
+        } else {
+          setAttemptMessage('Ainda não confirmamos o resultado. Confirme novamente para consultar a mesma tentativa.');
+        }
+        showToast('A tentativa anterior está preservada para consulta.', 'info');
         return;
       }
       lastRequest.current = null; setUncertainRequest(false);
@@ -915,7 +936,11 @@ export default function CheckoutModal({
           </div>
         </div>
 
-        {uncertainRequest && <p role="alert" className="bg-amber-50 px-5 py-3 text-sm text-amber-900">A resposta do pedido não chegou. Confirme novamente para consultar a mesma tentativa, sem criar outro pedido.</p>}
+        {(uncertainRequest || requiresReauthentication) && <div role="alert" className="border-t border-amber-200 bg-amber-50 px-5 py-3 text-xs text-amber-900">
+          <p>{attemptMessage || 'A tentativa anterior está preservada. Confirme novamente para consultar o resultado.'}</p>
+          {requiresReauthentication && onReauthenticationRequired && <button type="button" onClick={onReauthenticationRequired} className="mt-2 min-h-11 font-semibold underline">Entrar novamente na mesma conta</button>}
+          {uncertainRequest && storeConfig?.whatsapp && <a className="mt-2 block font-semibold underline" target="_blank" rel="noreferrer" href={formatWhatsAppLink(storeConfig.whatsapp, 'Olá! Preciso conferir o resultado de uma tentativa de pedido antes de tentar novamente.')}>Conferir com a loja</a>}
+        </div>}
         {/* Footer Actions */}
         {step !== 'success' && (
           <div className="flex flex-shrink-0 items-center gap-3 border-t border-gray-100 bg-white px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">

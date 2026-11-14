@@ -1,6 +1,9 @@
 import { createContext, useContext } from 'react';
 import type { TenantAdminApi } from './api';
 
+export const TenantTimezoneContext = createContext('America/Sao_Paulo');
+export const useTenantTimezone = () => useContext(TenantTimezoneContext);
+
 const TenantAdminContext = createContext<TenantAdminApi | null>(null);
 
 export function TenantAdminProvider({ api, children }: { api: TenantAdminApi; children: React.ReactNode }) {

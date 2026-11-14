@@ -1,3 +1,4 @@
+import { TenantTimezoneContext, useTenantTimezone } from './tenant-admin/TenantAdminContext';
 import { formatOrderReference } from '../lib/orderReference';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -123,6 +124,7 @@ type DashboardState = {
 
 export default function AdminDashboardWrapper({ slug }: { slug: string }) {
   useAdminManifest(slug);
+  const [timezone, setTimezone] = useState('America/Sao_Paulo');
   const [showPushSettings, setShowPushSettings] = useState(false);
   const api = useTenantAdminApi();
   const { showToast } = useToast();
@@ -258,10 +260,7 @@ export default function AdminDashboardWrapper({ slug }: { slug: string }) {
           window.dispatchEvent(new CustomEvent('dashboardSyncUpdated', { detail: { online: true, lastSuccess: fetchedAt } }));
           setSyncState({ online: true, lastSuccess: fetchedAt, failures: 0 });
           setStoreOpen(operation.is_open);
-          setStoreStatusText(operation.pausado_manualmente
-            ? operation.pausado_ate ? `Pausada até ${new Date(operation.pausado_ate).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : 'Pausada manualmente'
-            : operation.aberto_manualmente_ate ? `Aberta manualmente até ${new Date(operation.aberto_manualmente_ate).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
-              : operation.abertura_automatica ? (operation.is_open ? 'Aberta pela programação' : 'Fechada pela programação') : (operation.is_open ? 'Aberta manualmente' : 'Fechada manualmente'));
+          setStoreStatusText(operation.statusText);
           
           const pendingOrders = (data.items || []).filter((order) => order.status === 'Pendente' && !order.preorder);
           const allCurrentIds = new Set<string>((data.items || []).map((order) => String(order._id)));
@@ -346,6 +345,7 @@ export default function AdminDashboardWrapper({ slug }: { slug: string }) {
         setToken('cookie-session');
         setAdminInfo(data.account);
         setPermissions(data.permissions || []);
+        setTimezone(data.tenant?.timezone || 'America/Sao_Paulo');
         setStoreName(data.tenant?.name || slug);
         setStoreOpen(!!data.tenant?.isOpen);
         setStoreStatusText(data.tenant?.isOpen ? 'Aberta' : 'Fechada');
@@ -395,7 +395,8 @@ export default function AdminDashboardWrapper({ slug }: { slug: string }) {
       setToken('cookie-session');
       setAdminInfo(data.account);
       setPermissions(data.permissions || []);
-      setStoreName(data.tenant?.name || slug);
+      setTimezone(data.tenant?.timezone || 'America/Sao_Paulo');
+        setStoreName(data.tenant?.name || slug);
       setStoreOpen(!!data.tenant?.isOpen);
 
       const ob = data.tenant?.onboarding;
@@ -585,7 +586,7 @@ export default function AdminDashboardWrapper({ slug }: { slug: string }) {
   }
 
   return (
-    <>
+    <TenantTimezoneContext.Provider value={timezone}>
       {showPushSettings && permissions.includes('orders:read') && <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/50 p-3"><section role="dialog" aria-modal="true" aria-label="Configurar notificações" className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white p-4"><button type="button" className="mb-3 min-h-10 rounded-lg border px-3 text-sm" onClick={() => setShowPushSettings(false)}>Fechar notificações</button><PushSettings /></section></div>}
       {!onboardingCompleted && showSetup && permissions.includes('settings:write') && <OnboardingWizard slug={slug} canCreateProduct={permissions.includes('catalog:write')} onClose={() => setShowSetup(false)} onComplete={() => { setOnboardingCompleted(true); setShowSetup(false); void api.getSession().then((data) => { setStoreName(data.tenant.name); setStoreOpen(Boolean(data.tenant.isOpen)); }).catch(() => undefined); }} />}
       <AdminLayout
@@ -793,7 +794,7 @@ export default function AdminDashboardWrapper({ slug }: { slug: string }) {
         </AdminSectionBoundary>
       )}
       </AdminLayout>
-    </>
+    </TenantTimezoneContext.Provider>
   );
 }
 
@@ -807,6 +808,7 @@ interface DashboardContentProps {
 
 function DashboardContent({ navigateTo, slug, onboardingCompleted, onOpenShare, setOnboardingCompleted }: DashboardContentProps) {
   const api = useTenantAdminApi();
+  const timezone = useTenantTimezone();
   const [loadError, setLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [state, setState] = useState<DashboardState>({ loading: true, rawPayload: null, faturamentoHoje: 0, pedidosHoje: 0, ticketMedio: 0, emAndamento: 0, faturamentoSemana: 0, weeklyData: [], recentOrders: [], alerts: [] });
@@ -965,7 +967,7 @@ function DashboardContent({ navigateTo, slug, onboardingCompleted, onOpenShare, 
                       <span className="w-12 shrink-0 text-xs font-semibold text-slate-900">{formatOrderReference(order)}</span>
                       <div className="min-w-0">
                         <p className="truncate text-xs font-medium text-slate-800">{order.cliente?.nome || 'Cliente sem nome'}</p>
-                        <p className="text-[11px] text-slate-400">{new Date(order.createdAt).toLocaleString('pt-BR')}</p>
+                        <p className="text-[11px] text-slate-400">{new Date(order.createdAt).toLocaleString('pt-BR', { timeZone: timezone })}</p>
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">

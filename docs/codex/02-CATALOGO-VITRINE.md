@@ -30,6 +30,7 @@ Exibir a loja e manter produtos, categorias, complementos, combos e blocos de vi
 
 - Nao reintroduzir endpoints globais ou fallback single-store.
 - IDs relacionados em combos e complementos devem pertencer ao mesmo tenant.
+- `/store` e `/status` fornecem disponibilidade, `timezone`, `serverTime` e `statusText` autoritativos. O timestamp representa a leitura de settings, antes de esperar catalogo. A vitrine descarta respostas antigas e de outro slug, preservando o status operacional em empate; o checkout continua revalidando no servidor.
 - Preco de tela e informativo; o servidor e a autoridade financeira.
 - Favicon usa `logo_url` existente, sem campo novo. URLs seguem a mesma allowlist do compartilhamento (marca local ou Storage publico configurado); imagens privadas/assinadas/externas caem no icone Pode Vir. Nao ha fetch de imagem no servidor. O cliente verifica carregamento/decodificacao e retorna ao fallback em erro/timeout; logos retangulares recebem padding transparente em canvas 64x64, sem alterar o original. Uploads quadrados continuam pela URL original, sem conversao.
 - HTML e endpoint de identidade usam no-store. Uploads tem caminho UUID novo; o favicon tambem recebe `v` derivado do `updatedAt` persistido das settings, nunca do horario de cada acesso. Salvar settings notifica a aba atual; foco/visibilidade/pageshow reconsultam a identidade para refletir alteracoes de outra aba. Respostas antigas e carregamentos de imagens de outra loja sao descartados.

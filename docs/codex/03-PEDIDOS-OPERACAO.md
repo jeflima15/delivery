@@ -16,7 +16,8 @@ Cuidar da autenticacao do cliente, checkout, criacao autoritativa, acompanhament
 
 - Sessao de cliente carrega `accountType`, `tenantId`, `accountId` e nivel de garantia; recursos sensiveis podem exigir senha confirmada.
 - `createAuthoritativeOrder` valida produtos, opcoes, estoque, fidelidade, configuracao, frete e pagamento em transacao; valores persistidos usam centavos e snapshots.
-- `Idempotency-Key` impede duplicidade. Historico privado filtra tenant e usuario; rastreio publico usa token opaco e DTO sem PII.
+- Cancelamento consulta `StockMovement.sale` por tenant/pedido. Sem baixa nao ha credito automatico. Produtos inelegiveis ficam com `pendingQuantity` para revisao manual, visivel no painel. Decisoes detalhadas ficam no ADR 0003.
+- `Idempotency-Key` impede duplicidade e exige vinculo do pedido com a conta autenticada para replay. Historico privado filtra tenant e usuario; rastreio publico usa token opaco e DTO sem PII.
 - Push e enfileirado apos o pedido; configuracao operacional esta em `docs/PUSH-E-HORARIOS.md`.
 
 ## Decisoes importantes
@@ -39,6 +40,6 @@ Cuidar da autenticacao do cliente, checkout, criacao autoritativa, acompanhament
 
 - Sacola orienta a proxima acao para endereco, cobertura, minimo ou incompatibilidade agora/encomenda; nao descarta itens para resolver conflitos. Desfazer remocao vale ate a proxima mudanca da sacola.
 - Checkout mantem sua sessao durante edicao do item, mostra composicao/complementos/observacoes e revalida cupom, frete gratis e agenda. Pedido criado vai ao acompanhamento; WhatsApp e auxiliar.
-- Em resposta incerta do pedido, corpo e Idempotency-Key ficam congelados para repetir a mesma tentativa. Edicao, fechamento e navegacao de etapas ficam bloqueados. O servidor permanece responsavel pela idempotencia.
+- Em resposta incerta do pedido, corpo, Idempotency-Key e conta ficam vinculados para repetir a mesma tentativa, inclusive apos erro de autenticacao/CSRF. O acesso e retomado pelo modal existente; a precondicao opcional de conta e validada no servidor. Edicao, fechamento e navegacao de etapas ficam bloqueados. O servidor permanece responsavel pela idempotencia.
 - Aniversario e opcional no cadastro rapido; data fornecida continua validada, e isso nao eleva a sessao identificada para passwordVerified.
 - Caixa usa formulario de contado separado do esperado. Campos nao sao preenchidos com o valor esperado; divergencia exige motivo. Usa APIs/permissoes existentes, sem nova contabilidade.
