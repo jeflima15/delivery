@@ -79,7 +79,17 @@ async function consumeFlow(flowId: string | undefined) {
   if (flowId) await CustomerAuthFlow.updateOne({ _id: flowId, consumedAt: null }, { $set: { consumedAt: new Date() } });
 }
 
-router.post('/identify', securityRateLimit({ namespace: 'customer-identify', limit: 30, windowMs: 15 * 60_000 }), validateBody(phoneSchema), asyncRoute(async (req, res) => {
+function phoneLimits(namespace: string, limit: number) {
+  const windowMs = 15 * 60_000;
+  return [
+    securityRateLimit({ namespace: namespace + '-network', limit: limit * 10, windowMs }),
+    securityRateLimit({ namespace, limit, windowMs, target: (req) => {
+      try { return normalizePhone(String(req.body?.phone || '')); } catch { return 'invalid'; }
+    } }),
+  ];
+}
+
+router.post('/identify', phoneLimits('customer-identify', 30), validateBody(phoneSchema), asyncRoute(async (req, res) => {
   const normalizedPhone = parsePhone(req.body.phone);
   const user = await User.findOne({ tenantId: req.tenant!._id, normalizedPhone }).select('+senha');
   if (!user) {
@@ -95,7 +105,7 @@ router.post('/identify', securityRateLimit({ namespace: 'customer-identify', lim
   res.json({ success: true, user: identifiedCustomerDto(user.toObject()), csrfToken, authenticated: true, passwordVerified: false });
 }));
 
-router.post('/register-fast', securityRateLimit({ namespace: 'customer-register-fast', limit: 10, windowMs: 15 * 60_000 }), validateBody(registerFastSchema), asyncRoute(async (req, res) => {
+router.post('/register-fast', phoneLimits('customer-register-fast', 10), validateBody(registerFastSchema), asyncRoute(async (req, res) => {
   const normalizedPhone = parsePhone(req.body.phone);
   if (await User.exists({ tenantId: req.tenant!._id, normalizedPhone })) throw new HttpError(409, 'Esta conta ja existe nesta loja.', 'ACCOUNT_EXISTS');
   let user;
@@ -105,11 +115,11 @@ router.post('/register-fast', securityRateLimit({ namespace: 'customer-register-
     if (error?.code === 11000) throw new HttpError(409, 'Esta conta ja existe nesta loja.', 'ACCOUNT_EXISTS');
     throw error;
   }
-  const csrfToken = await issueSession(req, res, { accountId: user._id as mongoose.Types.ObjectId, accountType: 'customer', tenantId: req.tenant!._id, tokenVersion: 0, authLevel: 'identified' });
-  res.status(201).json({ success: true, user: identifiedCustomerDto(user.toObject()), csrfToken, authenticated: true, passwordVerified: false });
+  const csrfToken = await issueSession(req, res, { accountId: user._id as mongoose.Types.ObjectId, accountType: 'customer', tenantId: req.tenant!._id, tokenVersion: 0, firstPasswordUntil: new Date(Date.now() + 15 * 60_000), authLevel: 'identified' });
+  res.status(201).json({ success: true, user: identifiedCustomerDto(user.toObject(), true), csrfToken, authenticated: true, passwordVerified: false });
 }));
 
-router.post('/register', securityRateLimit({ namespace: 'customer-register', limit: 10, windowMs: 15 * 60_000 }), validateBody(registerSchema), asyncRoute(async (req, res) => {
+router.post('/register', phoneLimits('customer-register', 10), validateBody(registerSchema), asyncRoute(async (req, res) => {
   if (req.body.confirmPassword && req.body.password !== req.body.confirmPassword) throw new HttpError(400, 'As senhas nao coincidem.', 'PASSWORD_MISMATCH');
   const normalizedPhone = parsePhone(req.body.phone);
   await validateFlow(req.tenant!._id, req.body.flowId, normalizedPhone, 'register');
@@ -126,22 +136,29 @@ router.post('/register', securityRateLimit({ namespace: 'customer-register', lim
   res.status(201).json({ success: true, user: customerDto(user.toObject()), csrfToken, passwordVerified: true });
 }));
 
-router.post('/login', securityRateLimit({ namespace: 'customer-login', limit: 20, windowMs: 15 * 60_000 }), validateBody(credentialsSchema), asyncRoute(async (req, res) => {
+router.post('/login', phoneLimits('customer-login', 20), validateBody(credentialsSchema), asyncRoute(async (req, res) => {
   let normalizedPhone = '';
   try { normalizedPhone = normalizePhone(req.body.phone); } catch { /* resposta generica */ }
   const user = normalizedPhone ? await User.findOne({ tenantId: req.tenant!._id, normalizedPhone }).select('+senha') : null;
   if (!user) throw new HttpError(401, 'Telefone ou senha incorretos.', 'INVALID_CREDENTIALS');
 
   if (!user.senha) {
-    const passwordResult = customerPassword.safeParse(req.body.password);
-    if (!passwordResult.success) throw new HttpError(400, passwordResult.error.issues[0]?.message || 'Senha invalida.', 'WEAK_PASSWORD');
-    user.senha = await bcrypt.hash(req.body.password, 12);
-    await user.save();
+    throw new HttpError(403, 'Para criar a senha deste cadastro, confirme sua identidade com a loja.', 'FIRST_PASSWORD_REQUIRED');
   } else {
     const valid = await bcrypt.compare(req.body.password, user.senha);
     if (!valid) throw new HttpError(401, 'Telefone ou senha incorretos.', 'INVALID_CREDENTIALS');
   }
 
+  const csrfToken = await issueSession(req, res, { accountId: user._id as mongoose.Types.ObjectId, accountType: 'customer', tenantId: req.tenant!._id, tokenVersion: Number(user.tokenVersion || 0), authLevel: 'password' });
+  res.json({ success: true, user: customerDto(user.toObject()), csrfToken, passwordVerified: true });
+}));
+
+router.post('/password/first', requireSession, requireCsrf, securityRateLimit({ namespace: 'first-password', limit: 10, windowMs: 15 * 60_000 }), validateBody(z.object({ password: customerPassword })), asyncRoute(async (req, res) => {
+  const accountId = assertCustomerTenant(req);
+  const grant = await AuthSession.exists({ _id: req.auth!.sessionId, accountId, tenantId: req.tenant!._id, revokedAt: null, firstPasswordUntil: { $gt: new Date() } });
+  if (!grant) throw new HttpError(403, 'Solicite a recuperação com a loja.', 'FIRST_PASSWORD_EXPIRED');
+  const user = await User.findOneAndUpdate({ _id: accountId, tenantId: req.tenant!._id, senha: null }, { $set: { senha: await bcrypt.hash(req.body.password, 12) } }, { returnDocument: 'after' }).select('+senha');
+  if (!user) throw new HttpError(409, 'Este cadastro já possui senha.', 'PASSWORD_ALREADY_SET');
   const csrfToken = await issueSession(req, res, { accountId: user._id as mongoose.Types.ObjectId, accountType: 'customer', tenantId: req.tenant!._id, tokenVersion: Number(user.tokenVersion || 0), authLevel: 'password' });
   res.json({ success: true, user: customerDto(user.toObject()), csrfToken, passwordVerified: true });
 }));
@@ -152,7 +169,7 @@ router.get('/session', optionalSession, asyncRoute(async (req, res) => {
   const user = await User.findOne({ _id: req.auth.accountId, tenantId: req.tenant!._id }).select('+senha').lean();
   if (!user) return res.json({ success: true, authenticated: false, user: null });
   const passwordVerified = req.auth.authLevel === 'password';
-  res.json({ success: true, authenticated: true, user: passwordVerified ? customerDto(user) : identifiedCustomerDto(user), passwordVerified, csrfToken: req.cookies?.[sessionCookieNames('customer').csrf] || null });
+  res.json({ success: true, authenticated: true, user: passwordVerified ? customerDto(user) : identifiedCustomerDto(user, Boolean(req.auth.registrationBound && !user.senha)), passwordVerified, csrfToken: req.cookies?.[sessionCookieNames('customer').csrf] || null });
 }));
 
 router.post('/logout', optionalSession, requireCsrf, asyncRoute(async (req, res) => {
@@ -204,7 +221,7 @@ router.put('/password', requireSession, requirePasswordAssurance, requireCsrf, v
 router.post('/password/manual/request', requireSession, requireCsrf, securityRateLimit({ namespace: 'manual-password-reset-request', limit: 5, windowMs: 60 * 60_000 }), asyncRoute(async (req, res) => {
   const accountId = assertCustomerTenant(req);
   const user = await User.findOne({ _id: accountId, tenantId: req.tenant!._id }).select('+senha normalizedPhone nome telefone').lean();
-  if (!user?.senha) throw new HttpError(409, 'Esta conta ainda nao possui senha para recuperar.', 'PASSWORD_NOT_CONFIGURED');
+  if (!user) throw new HttpError(404, 'Cadastro não encontrado.', 'NOT_FOUND');
 
   const now = new Date();
   const recent = await CustomerPasswordRecovery.findOne({ tenantId: req.tenant!._id, accountId, status: 'pending', requestExpiresAt: { $gt: now } }).sort({ createdAt: -1 }).lean();

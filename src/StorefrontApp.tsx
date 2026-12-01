@@ -1,3 +1,4 @@
+import { checkoutAddressScope, clearCheckoutAddresses } from './lib/customerStorage';
 import { normalizeCatalogSearch } from './lib/catalogPresentation';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cn, getStoreStatus } from './lib/utils';
@@ -119,9 +120,39 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
   const [cartDrawerDataForCheckout, setCartDrawerDataForCheckout] = useState<any>(null);
 
-  const [currentView, setCurrentView] = useState('home');
+  const receiptKey = `receipt:${tenantSlug}`;
+  const [trackingOrder, setTrackingOrder] = useState<{ orderId: string; trackingToken: string } | null>(() => {
+    try {
+      const linked = window.location.hash.match(/^#pedido=([a-f0-9]{24})\.([A-Za-z0-9_-]{40,60})$/i);
+      if (linked) return { orderId: linked[1], trackingToken: linked[2] };
+      const receipt = JSON.parse(sessionStorage.getItem(receiptKey) || 'null');
+      return receipt && /^[a-f0-9]{24}$/i.test(receipt.orderId) && /^[a-zA-Z0-9_-]{40,60}$/.test(receipt.trackingToken) ? receipt : null;
+    } catch { return null; }
+  });
+  const [currentView, setCurrentView] = useState(() => {
+    if (!trackingOrder) return 'home';
+    try { return !window.location.hash && sessionStorage.getItem(receiptKey + ':closed') ? 'home' : 'tracking'; }
+    catch { return 'tracking'; }
+  });
+  useEffect(() => {
+    try {
+      if (window.location.hash.startsWith('#pedido=')) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      if (trackingOrder && currentView !== 'tracking') sessionStorage.setItem(receiptKey + ':closed', '1');
+      else sessionStorage.removeItem(receiptKey + ':closed');
+      if (trackingOrder) sessionStorage.setItem(receiptKey, JSON.stringify(trackingOrder));
+      else sessionStorage.removeItem(receiptKey);
+    } catch { /* Tracking remains available in memory when browser storage is disabled. */ }
+  }, [trackingOrder, currentView, receiptKey]);
   const customerSession = useCustomerSession(tenantSlug, isConfigLoaded);
   const { user, setUser, passwordVerified: isPasswordVerified, setPasswordVerified: setIsPasswordVerified } = customerSession;
+  const [checkoutGeneration, setCheckoutGeneration] = useState(0);
+  const clearCheckoutDraft = () => {
+    setCheckoutGeneration(value => value + 1);
+    clearCheckoutAddresses(checkoutAddressScope(tenantSlug));
+    clearCheckoutAddresses(checkoutAddressScope(tenantSlug, user?.id));
+    setCartDrawerDataForCheckout(null);
+    setTrackingOrder(null);
+  };
   const [isConfirmPasswordModalOpen, setIsConfirmPasswordModalOpen] = useState(false);
   const [pendingProtectedAction, setPendingProtectedAction] = useState<'editProfile' | 'changePassword' | 'orders' | 'addresses' | 'loyalty' | null>(null);
 
@@ -160,7 +191,8 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
     }
   };
 
-  const handlePasswordVerifiedSuccess = () => {
+  const handlePasswordVerifiedSuccess = (verifiedUser: Record<string, unknown>) => {
+    setUser(verifiedUser);
     setIsPasswordVerified(true);
     setIsConfirmPasswordModalOpen(false);
     const action = pendingProtectedAction;
@@ -172,7 +204,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
     if (action === 'loyalty') setActiveModal('loyalty');
   };
 
-  const [trackingOrder, setTrackingOrder] = useState<{ orderId: string; trackingToken: string } | null>(null);
+
   // dark mode removido
   const [storeInfo, setStoreInfo] = useState<any>({
     nome_loja: '',
@@ -683,6 +715,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
       <React.Suspense fallback={<div className="grid min-h-screen place-items-center">Carregando...</div>}>
       <div className={cn("relative min-h-screen overflow-x-hidden bg-[#f6f7f2] font-sans lg:pb-0", shouldShowMobileCartBar ? "pb-40" : "pb-24")}>
         {/* ===== TOP ANNOUNCEMENT BAR (OPÇÃO 2: Faixa de Destaque no Topo Absoluto) ===== */}
+        {currentView === 'home' && trackingOrder && <button className="w-full min-h-11 store-bg-soft font-semibold" onClick={() => setCurrentView('tracking')}>Acompanhar meu último pedido</button>}
         {currentView === 'home' && banner.ativo && banner.texto.trim() !== '' && (
           <aside className="relative z-40 w-full bg-zinc-950 text-zinc-100 border-b border-zinc-800/80 px-4 py-2 text-center text-xs font-semibold sm:py-2.5 sm:text-sm tracking-tight shadow-xs">
             <div className="mx-auto flex max-w-[1280px] items-center justify-center gap-2">
@@ -736,7 +769,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
                           <button onClick={() => openProtectedArea('loyalty')} className="w-full px-5 py-3 text-left text-[14px] font-medium text-gray-700 transition-colors hover:bg-gray-50">Fidelidade</button>
                         )}
                         <div className="mx-3 my-1 h-px bg-gray-100"></div>
-                        <button onClick={async () => { setIsProfileMenuOpen(false); await customerApi(tenantSlug).logout().catch(() => undefined); customerSession.anonymous(); setCurrentView('home'); }} className="w-full px-5 py-3 text-left text-[14px] font-medium text-red-500 transition-colors hover:bg-red-50">Sair</button>
+                        <button onClick={async () => { setIsProfileMenuOpen(false); await customerApi(tenantSlug).logout().catch(() => undefined); clearCheckoutDraft(); customerSession.anonymous(); setCurrentView('home'); }} className="w-full px-5 py-3 text-left text-[14px] font-medium text-red-500 transition-colors hover:bg-red-50">Sair</button>
                       </div>
                     </>
                   )}
@@ -995,11 +1028,11 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
                   orderId={trackingOrder.orderId}
                   trackingToken={trackingOrder.trackingToken}
                   hasPasswordAssurance={isPasswordVerified}
+                  onAuthenticate={() => user ? setIsConfirmPasswordModalOpen(true) : openCustomerAccess(null)}
                   storePhone={storeInfo.whatsapp}
                   storeAddress={storeInfo.rua_loja && storeInfo.cidade_loja ? [storeInfo.rua_loja, storeInfo.numero_loja, storeInfo.bairro_loja, storeInfo.cidade_loja, storeInfo.estado_loja].filter(Boolean).join(', ') : undefined}
                   tenantSlug={tenantSlug}
                   onBack={() => {
-                    setTrackingOrder(null);
                     setCurrentView('home');
                   }}
                 />
@@ -1104,7 +1137,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
                       className="w-full self-start"
                     >
                       <div className="h-fit overflow-visible">
-                        <CartDrawer
+                        <CartDrawer key={checkoutGeneration}
                           isOpen={true}
                           inlineMode={true}
                           onClose={() => { }}
@@ -1175,7 +1208,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
 
         {/* ===== MOBILE BOTTOM NAVIGATION ===== */}
         <div className="lg:hidden">
-          <CartDrawer
+          <CartDrawer key={checkoutGeneration}
             isOpen={isCartOpen}
             inlineMode={false}
             onClose={() => setIsCartOpen(false)}
@@ -1249,7 +1282,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
           <div className="fixed inset-0 z-[60] lg:hidden bg-black/50 backdrop-blur-sm" onClick={() => setIsProfileMenuOpen(false)}>
             <div className="absolute bottom-0 left-0 right-0 bg-white rounded-t-2xl max-h-[80vh] overflow-y-auto pb-6 pt-3 z-[70] animate-in slide-in-from-bottom duration-300" onClick={(e) => e.stopPropagation()}>
               <div className="w-12 h-1.5 bg-gray-200 rounded-full mx-auto mb-4"></div>
-              <h3 className="px-5 mb-3 text-lg font-bold text-gray-900">Olá, {user.nome.split(' ')[0]}</h3>
+              <h3 className="px-5 mb-3 text-lg font-bold text-gray-900">{user.nome ? `Olá, ${user.nome.split(' ')[0]}` : 'Minha conta'}</h3>
               <div className="flex flex-col">
                 <button onClick={handleOpenEditProfile} className="px-5 py-4 flex items-center gap-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 border-t border-gray-100/60">Editar perfil</button>
                 <button onClick={() => openProtectedArea('addresses')} className="px-5 py-4 flex items-center gap-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 border-t border-gray-100/60">Meus enderecos</button>
@@ -1257,7 +1290,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
                 {isLoyaltyActive && (
                   <button onClick={() => openProtectedArea('loyalty')} className="px-5 py-4 flex items-center gap-3 text-sm font-semibold text-gray-700 hover:bg-gray-50 border-t border-gray-100/60">Programa de fidelidade</button>
                 )}
-                <button onClick={async () => { setIsProfileMenuOpen(false); await customerApi(tenantSlug).logout().catch(() => undefined); customerSession.anonymous(); setCurrentView('home'); }} className="px-5 py-4 flex items-center gap-3 text-sm text-red-500 font-bold hover:bg-red-50 border-t border-gray-100/60">Sair</button>
+                <button onClick={async () => { setIsProfileMenuOpen(false); await customerApi(tenantSlug).logout().catch(() => undefined); clearCheckoutDraft(); customerSession.anonymous(); setCurrentView('home'); }} className="px-5 py-4 flex items-center gap-3 text-sm text-red-500 font-bold hover:bg-red-50 border-t border-gray-100/60">Sair</button>
               </div>
             </div>
           </div>
@@ -1299,7 +1332,6 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
             }
           }}
           onStageChange={(stage) => {
-            setIsPasswordVerified(stage === 'login');
             customerSession.setState(stage === 'phone' ? 'phoneEntry' : stage === 'login' ? 'existingLogin' : stage === 'register' ? 'newRegistration' : 'recoveringPassword');
           }}
           tenantSlug={tenantSlug}
@@ -1362,6 +1394,7 @@ export default function StorefrontApp({ tenantSlug }: { tenantSlug: string }) {
             setPendingProtectedAction(null);
             setIsProfileMenuOpen(false);
             await customerApi(tenantSlug).logout().catch(() => undefined);
+            clearCheckoutDraft();
             customerSession.anonymous();
             setCurrentView('home');
           }}

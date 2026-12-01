@@ -1,3 +1,5 @@
+import { createLoyaltySnapshot } from '../../src/lib/loyalty.js';
+import { isTenantOrderReference } from './storageService.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import Order from '../../src/models/Order.js';
@@ -70,8 +72,7 @@ export async function createManualPreorder(
       };
       if (!allowedPayment[input.paymentMethod] || (input.receivedCents > 0 && input.receivedMethod && !allowedPayment[input.receivedMethod])) throw new HttpError(409, 'Forma de pagamento indisponivel.', 'PAYMENT_DISABLED');
       const slot = await reservePreorder({ tenantId, settings, policies: [{ availability: 'scheduled_only' }], ...input.preorder, timezone: options.timezone, now: options.now, session });
-      const imagePrefix = `tenants/${tenantId}/order-references/`;
-      if (input.referenceImages.some((image) => image.bucket !== 'order-references' || !image.path.startsWith(imagePrefix))) {
+      if (input.referenceImages.some((image) => !isTenantOrderReference(tenantId, image.bucket, image.path))) {
         throw new HttpError(400, 'Referencia de imagem invalida.', 'INVALID_REFERENCE_IMAGE');
       }
 
@@ -103,10 +104,14 @@ export async function createManualPreorder(
         type: 'payment', amount_cents: input.receivedCents, method: input.receivedMethod || input.paymentMethod,
         note: 'Valor informado na criacao da encomenda', actorId, createdAt,
       }] : [];
+      const loyalty = createLoyaltySnapshot(totalCents, settings.fidelidade_ativa === true, Number(settings.pontos_por_real || 0));
       const depositCents = Math.ceil(totalCents * preorderSettings.depositPercent / 100);
       const [order] = await Order.create([{
         tenantId,
         origem: 'admin_manual',
+        loyalty_enabled_at_checkout: loyalty.enabled,
+        loyalty_points_per_real_snapshot: loyalty.pointsPerReal,
+        loyalty_points_expected: loyalty.expectedPoints,
         preorder: { ...slot, depositPercent: preorderSettings.depositPercent, depositCents, pixKey: settings.chave_pix || '', pixInstructions: settings.instrucoes_pix || '' },
         orderNumber: sequence.value,
         dailyOrderNumber: dailySequence.value,
@@ -115,7 +120,7 @@ export async function createManualPreorder(
         trackingTokenPrefix: trackingToken.slice(0, 12),
         trackingTokenHash: crypto.createHash('sha256').update(trackingToken).digest('hex'),
         trackingToken,
-        ...(customer?._id ? { usuarioId: customer._id } : {}),
+        ...(customer?._id ? { usuarioId: customer._id, customerBinding: 'pending' } : {}),
         cliente: {
           nome: input.customerName,
           telefone: input.customerPhone,

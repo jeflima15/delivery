@@ -27,6 +27,16 @@ A service-role do Supabase existe somente no backend. O frontend recebe um token
 
 `securityRateLimit` usa memoria somente em desenvolvimento/teste e Upstash Redis REST em ambiente distribuido. Login, cadastro, OTP/reset, pedido, frete e rastreio estao protegidos. A validacao de ambiente exige URL/token do Upstash em producao e falha fechada se o store ficar indisponivel; memoria de uma instancia nunca e apresentada como protecao suficiente em Vercel.
 
+## Cadastro rápido, pedidos e comprovantes
+
+A sessão emitida ao criar um cadastro rápido pode definir sua primeira senha por 15 minutos. A gravação exige CSRF, a mesma conta e loja e um cadastro ainda sem senha. A identificação posterior por telefone permite comprar. Para recuperar o acesso privado, a loja confirma a identidade por canal independente antes de entregar o link de recuperação.
+
+Pedidos novos conservam `usuarioId`. O checkout com senha ou na sessão recente de criação vincula o pedido à conta. Nos demais casos, inclusive encomendas manuais associadas por telefone, o vínculo fica pendente. Histórico privado e crédito de fidelidade exigem vínculo confirmado. O titular pode apresentar o comprovante no rastreio após autenticar a conta correspondente. A transação credita os pontos uma vez após a entrega. Pedidos anteriores sem o campo de vínculo mantêm o comportamento histórico.
+
+O comprovante concede acesso ao rastreio daquele pedido. A vitrine guarda o rastreio aberto na sessão da aba por loja. O link privado usa um fragmento e deve ser compartilhado apenas com quem pode acompanhar a compra.
+
+A edição e a exclusão de registros de catálogo preservam imagens públicas, inclusive as da importação. A limpeza automática remove somente a fonte privada validada da importação. Considere o espaço retido ao acompanhar o consumo de Storage.
+
 ## LGPD
 
 Admins autorizados podem exportar dados de um cliente dentro da propria loja e anonimiza-los com motivo auditado. A anonimizacao revoga acesso, remove contato/endereco e desvincula pedidos, preservando valores e historico fiscal. Defina retencao legal com assessoria antes de automatizar exclusoes.

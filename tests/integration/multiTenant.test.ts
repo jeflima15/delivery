@@ -1151,6 +1151,16 @@ it('identifica cadastro ou login sem expor PII e mantem contas isoladas por tena
   expect(existing.body.authenticated).toBe(true);
   expect(existing.body.user).toHaveProperty('telefone');
   expect(existing.body.user).not.toHaveProperty('senha');
+  expect(existing.body.user.canCreatePassword).toBe(false);
+  const firstPassword = (response: typeof registered, slug = 'loja-a') => {
+    const cookies = responseCookies(response);
+    return request(app).post(`/api/customer/stores/${slug}/auth/password/first`).set('Cookie', cookies).set('x-csrf-token', csrfFrom(cookies)).send({ password: 'NovaSenha123' });
+  };
+  await request(app).post('/api/customer/stores/loja-a/auth/login').send({ phone: '24999991111', password: 'NovaSenha123' }).expect(403);
+  await firstPassword(existing).expect(403);
+  await firstPassword(registered, 'loja-b').expect(403);
+  await firstPassword(registered).expect(200);
+  await firstPassword(registered).expect(409);
 });
 
 it('altera somente o status do complemento e preserva vinculos e minimo obrigatorio', async () => {
@@ -1303,7 +1313,7 @@ it('limita a sessao identificada e conclui recuperacao manual com link de uso un
   const customerCookies = responseCookies(identified);
   const customerCsrf = csrfFrom(customerCookies);
   expect(identified.body).toMatchObject({ authenticated: true, passwordVerified: false });
-  expect(identified.body.user).toMatchObject({ nome: 'Cliente Recuperacao', pontos: 0, enderecos: [] });
+  expect(identified.body.user).toMatchObject({ nome: '', pontos: 0, enderecos: [] });
   expect(identified.body.user.email).toBe('');
   await request(app).get('/api/customer/stores/loja-a/me/orders').set('Cookie', customerCookies).expect(403)
     .expect((response) => expect(response.body.error.code).toBe('PASSWORD_VERIFICATION_REQUIRED'));
@@ -1811,4 +1821,30 @@ it('rejeita troca de conta entre consulta da sessao e envio sem criar pedido', a
   await create(b).expect(409);
   expect(await Order.countDocuments({ tenantId: tenantA._id })).toBe(1);
   expect(await StockMovement.countDocuments({ tenantId: tenantA._id, type: 'sale' })).toBe(1);
+});
+
+it('exige comprovante e conta para vincular uma compra por telefone e credita uma única vez', async () => {
+  const { tenantA, productA } = await seed();
+  const base = '/api/customer/stores/loja-a';
+  const phone = '24999997011';
+  const account = await registerCustomer('loja-a', phone);
+  const another = await registerCustomer('loja-a', '24999997012');
+  await StoreSettings.updateOne({ tenantId: tenantA._id }, { fidelidade_ativa: true, pontos_por_real: 1 });
+  const identify = await request(app).post(base + '/auth/identify').send({ phone }).expect(200);
+  const cookies = responseCookies(identify);
+  const receipt = await request(app).post(base + '/orders').set('Cookie', cookies).set('x-csrf-token', csrfFrom(cookies))
+    .set('idempotency-key', 'pending-points-order').send({ items: [{ productId: String(productA._id), quantity: 1 }], deliveryType: 'pickup', paymentMethod: 'pix' }).expect(201);
+  const { orderId, trackingToken } = receipt.body;
+  const detail = base + '/me/orders/' + orderId;
+  await request(app).get(detail).set('Cookie', account.cookies).expect(404);
+  const claim = (auth: typeof account, token: string) => request(app).post(detail + '/claim').set('Cookie', auth.cookies).set('x-csrf-token', auth.csrf).send({ token });
+  await claim(another, trackingToken).expect(404);
+  await claim(account, 'z'.repeat(43)).expect(404);
+  const admin = await tenantAdminCookie(objectId(tenantA._id));
+  await request(app).patch(`/api/tenant/stores/loja-a/orders/${orderId}/status`).set('Cookie', admin)
+    .set('x-csrf-token', 'tenant-test-csrf').send({ status: 'Entregue' }).expect(200);
+  expect((await User.findById(account.response.body.user.id).lean())?.pontos).toBe(0);
+  await Promise.all([claim(account, trackingToken).expect(200), claim(account, trackingToken).expect(200)]);
+  await request(app).get(detail).set('Cookie', account.cookies).expect(200);
+  expect((await User.findById(account.response.body.user.id).lean())?.pontos).toBe(10);
 });

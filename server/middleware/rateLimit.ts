@@ -3,7 +3,7 @@ import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { getEnv, isProduction } from '../config/env.js';
 import { HttpError } from './errors.js';
 
-type Options = { namespace: string; limit: number; windowMs: number };
+type Options = { namespace: string; limit: number; windowMs: number; target?: (req: Request) => string };
 type MemoryEntry = { count: number; expiresAt: number };
 
 const memory = new Map<string, MemoryEntry>();
@@ -13,9 +13,9 @@ export function resetMemoryRateLimitsForTests() {
   memory.clear();
 }
 
-function keyFor(req: Request, namespace: string, windowMs: number): string {
+function keyFor(req: Request, namespace: string, windowMs: number, target: string): string {
   const bucket = Math.floor(Date.now() / windowMs);
-  const identity = crypto.createHash('sha256').update(`${req.tenant?._id || 'no-tenant'}:${req.auth?.accountId || 'anonymous'}:${req.ip || 'unknown'}:${req.get('user-agent') || ''}`).digest('hex').slice(0, 32);
+  const identity = crypto.createHash('sha256').update(`${req.tenant?._id || 'no-tenant'}:${req.auth?.accountId || 'anonymous'}:${req.ip || 'unknown'}:${target}`).digest('hex').slice(0, 32);
   return `delivery:limit:${namespace}:${identity}:${bucket}`;
 }
 
@@ -51,7 +51,7 @@ function incrementMemory(key: string, windowMs: number): number {
 
 export function securityRateLimit(options: Options): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction) => {
-    const key = keyFor(req, options.namespace, options.windowMs);
+    const key = keyFor(req, options.namespace, options.windowMs, options.target?.(req) || '');
     try {
       const env = getEnv();
       const count = env.UPSTASH_REDIS_REST_URL
@@ -59,7 +59,11 @@ export function securityRateLimit(options: Options): RequestHandler {
         : incrementMemory(key, options.windowMs);
       res.setHeader('RateLimit-Limit', options.limit);
       res.setHeader('RateLimit-Remaining', Math.max(options.limit - count, 0));
-      if (count > options.limit) throw new HttpError(429, 'Muitas tentativas. Aguarde e tente novamente.', 'RATE_LIMITED');
+      if (count > options.limit) {
+        const seconds = Math.ceil((options.windowMs - Date.now() % options.windowMs) / 1000);
+        res.setHeader('Retry-After', seconds);
+        throw new HttpError(429, `Muitas tentativas. Tente novamente em ${seconds} segundos.`, 'RATE_LIMITED');
+      }
       next();
     } catch (error) {
       if (error instanceof HttpError) return next(error);

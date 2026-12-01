@@ -4,7 +4,7 @@ import CatalogImport from '../models/CatalogImport.js';
 import CatalogImportAnalysis from '../models/CatalogImportAnalysis.js';
 import CatalogImportJob from '../models/CatalogImportJob.js';
 import { analyzeMenuDomainNativeWithGemini } from './catalogImportAiService.js';
-import { cleanupCatalogImportImages, createCatalogImportSourceReadUrl, deletePrivateStorageFile, downloadPrivateStorageFile } from './storageService.js';
+import { validateCatalogImportSourcePath, createCatalogImportSourceReadUrl, deleteCatalogImportSource, downloadPrivateStorageFile } from './storageService.js';
 import { computeImportReadiness, hashValue, reconcileCatalogImport } from './catalogImportReviewService.js';
 import { HttpError } from '../middleware/errors.js';
 
@@ -64,6 +64,7 @@ export async function processCatalogImportJob(importId?: mongoose.Types.ObjectId
         sourceType: 'pdf', signedUrl, mimeType: 'application/pdf', fileSize: importDoc.source.verifiedSize,
       });
     } else {
+      validateCatalogImportSourcePath(importDoc.tenantId, String(importDoc._id), importDoc.source.bucket, importDoc.source.path);
       const buffer = await downloadPrivateStorageFile(importDoc.source.bucket, importDoc.source.path);
       result = await analyzeMenuDomainNativeWithGemini({
         sourceType: 'image', buffer, mimeType: importDoc.source.mimeType, fileSize: buffer.length,
@@ -162,17 +163,8 @@ export async function enqueueCatalogImportCleanup(importDoc: any) {
 
 export async function cleanupCatalogImport(importDoc: any) {
   if (importDoc.source?.bucket && importDoc.source?.path && importDoc.source.uploadState !== 'deleted') {
-    const removed = await deletePrivateStorageFile(importDoc.source.bucket, importDoc.source.path);
+    const removed = await deleteCatalogImportSource(importDoc.tenantId, importDoc._id, importDoc.source.bucket, importDoc.source.path);
     if (!removed) return false;
-  }
-  if (importDoc.source?.bucket || Object.keys(importDoc.decisions?.imageSelections || {}).length) {
-    const keepUrls = importDoc.status === 'completed'
-      ? (importDoc.workingPlan?.products || []).filter((product: any) => {
-        const resolution = importDoc.decisions?.duplicates?.[product.key]?.action;
-        return !(importDoc.decisions?.excludedEntityKeys || []).includes(product.key) && resolution !== 'skip' && resolution !== 'reuse_existing';
-      }).map((product: any) => importDoc.decisions?.imageSelections?.[product.key]).filter((entry: unknown): entry is string => typeof entry === 'string' && Boolean(entry))
-      : [];
-    if (!await cleanupCatalogImportImages({ tenantId: importDoc.tenantId, importId: importDoc._id, keepUrls })) return false;
   }
   const purgeAt = new Date(Date.now() + 90 * 24 * 60 * 60_000);
   await Promise.all([

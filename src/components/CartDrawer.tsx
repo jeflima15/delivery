@@ -17,7 +17,7 @@ import DeliveryAddressModal from './DeliveryAddressModal';
 import { CouponModal } from './CouponModal';
 import { customerApi } from '../features/customer/api';
 import ComboComposition from './ComboComposition';
-import { getLastAddress, saveLastAddress } from '../lib/customerStorage';
+import { checkoutAddressScope, getLastAddress, saveLastAddress } from '../lib/customerStorage';
 import type { CartItem } from '../types/storefront';
 import ProductPreorderNotice from './ProductPreorderNotice';
 import { LocationConfirmationRequiredError, requestShippingQuote, shippingEstimateLabel, ShippingQuoteRequestGuard, type ShippingQuoteResult } from '../lib/shippingQuote';
@@ -54,6 +54,7 @@ export default function CartDrawer({
   canSaveAddress = false,
   storeConfig,
 }: CartDrawerProps) {
+  const addressScope = checkoutAddressScope(tenantSlug, canSaveAddress ? user?.id : undefined);
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogFocus(isOpen && !inlineMode, dialogRef, onClose);
   const [deliveryMethod, setDeliveryMethod] = useState<'delivery' | 'pickup' | 'dine_in' | null>(null);
@@ -168,12 +169,12 @@ export default function CartDrawer({
 
   const handleDeliveryConfirm = (addressData: any) => {
     invalidateShipping();
-    const lastAddress = getLastAddress(tenantSlug);
+    const lastAddress = getLastAddress(addressScope);
     const sameAsLast = lastAddress
       && String(lastAddress.cep || '').replace(/\D/g, '') === String(addressData.cep || '').replace(/\D/g, '')
       && String(lastAddress.numero || '').trim() === String(addressData.numero || '').trim()
       && String(lastAddress.logradouro || '').trim().toLowerCase() === String(addressData.logradouro || addressData.rua || '').trim().toLowerCase();
-    const saved = saveLastAddress(tenantSlug, {
+    const saved = saveLastAddress(addressScope, {
       ...addressData,
       ...(sameAsLast && lastAddress.locationConfirmed ? {
         latitude: lastAddress.latitude,
@@ -247,11 +248,11 @@ export default function CartDrawer({
       }
     }
 
-    const last = getLastAddress(tenantSlug);
+    const last = getLastAddress(addressScope);
     if (last && last.logradouro && last.numero && allowDelivery) {
       handleDeliveryConfirm(last);
     }
-  }, [tenantSlug, user, allowDelivery]);
+  }, [tenantSlug, addressScope, user, allowDelivery]);
 
   // Validação dos métodos disponíveis
   useEffect(() => {
@@ -930,7 +931,7 @@ export default function CartDrawer({
           addressLabel={deliveryInfo.address}
           onClose={() => setIsPinModalOpen(false)}
           onConfirm={(location) => {
-            const confirmedAddress = saveLastAddress(tenantSlug, {
+            const confirmedAddress = saveLastAddress(addressScope, {
               ...deliveryInfo.data,
               ...location,
               locationConfirmed: true,

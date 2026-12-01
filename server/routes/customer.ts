@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
+import User from '../../src/models/User.js';
 import mongoose from 'mongoose';
 import { z } from 'zod';
 import Order from '../../src/models/Order.js';
@@ -61,6 +63,8 @@ router.post('/orders', requireSession, requireCsrf, securityRateLimit({ namespac
   if (!key || key.length < 16 || key.length > 128) throw new HttpError(400, 'Idempotency-Key obrigatoria.', 'IDEMPOTENCY_KEY_REQUIRED');
   const result = await createAuthoritativeOrder(req.tenant!._id, accountId, key, req.body, {
     timezone: req.tenant!.timezone,
+    registrationBound: req.auth!.registrationBound,
+    sessionId: req.auth!.sessionId,
     authLevel: req.auth?.authLevel,
   });
   res.status(201).json({ success: true, ...result });
@@ -168,7 +172,7 @@ function orderDto(order: Record<string, any>) {
     subtotalCents: Math.max(0, Number(order.total_centavos || 0) - Number(order.frete_centavos || 0) + Math.round(Number(order.desconto_cupom || 0) * 100)),
     shippingCents: Number(order.frete_centavos || 0), discountCents: Math.round(Number(order.desconto_cupom || 0) * 100), totalCents: Number(order.total_centavos ?? Math.round(order.total * 100)),
     deliveryTimeMin: order.prazo_entrega_min, deliveryTimeMax: order.prazo_entrega_max, deliveryRegionName: order.regiao_entrega || '',
-    pointsUsed: Number(order.pontos_utilizados || 0), trackingToken: order.trackingToken || null, history: order.historico_status || [],
+    pointsUsed: Number(order.pontos_utilizados || 0), trackingToken: order.trackingToken || null, history: (order.historico_status || []).map(({ status, data }: { status: string; data: Date }) => ({ status, data })),
     review, reviewDeadlineAt, canReview: order.status === 'Entregue' && !review && Boolean(reviewDeadlineAt && reviewDeadlineAt.getTime() >= Date.now()),
   };
 }
@@ -178,7 +182,7 @@ router.get('/me/orders', requireSession, requirePasswordAssurance, asyncRoute(as
   const page = Math.max(1, Number(req.query.page || 1));
   const limit = Math.min(30, Math.max(1, Number(req.query.limit || 10)));
   const state = String(req.query.state || 'all');
-  const filter: Record<string, any> = { tenantId: req.tenant!._id, usuarioId: accountId };
+  const filter: Record<string, any> = { tenantId: req.tenant!._id, usuarioId: accountId, customerBinding: { $ne: 'pending' } };
   if (state === 'active') filter.status = { $nin: ['Entregue', 'Cancelado'] };
   if (state === 'completed') filter.status = { $in: ['Entregue', 'Cancelado'] };
   const [items, total] = await Promise.all([
@@ -190,7 +194,7 @@ router.get('/me/orders', requireSession, requirePasswordAssurance, asyncRoute(as
 
 router.get('/me/orders/:orderId', requireSession, requirePasswordAssurance, asyncRoute(async (req, res) => {
   const accountId = assertCustomerTenant(req);
-  const order = mongoose.isValidObjectId(req.params.orderId) ? await Order.findOne({ _id: req.params.orderId, tenantId: req.tenant!._id, usuarioId: accountId }).select('+trackingToken').lean() : null;
+  const order = mongoose.isValidObjectId(req.params.orderId) ? await Order.findOne({ _id: req.params.orderId, tenantId: req.tenant!._id, usuarioId: accountId, customerBinding: { $ne: 'pending' } }).select('+trackingToken').lean() : null;
   if (!order) throw new HttpError(404, 'Pedido nao encontrado.', 'NOT_FOUND');
   res.json({ success: true, order: orderDto(order) });
 }));
@@ -198,7 +202,7 @@ router.get('/me/orders/:orderId', requireSession, requirePasswordAssurance, asyn
 const reviewSchema = z.object({ score: z.number().int().min(1).max(5), comment: z.string().trim().max(1_000).optional().default('') });
 router.post('/me/orders/:orderId/review', requireSession, requirePasswordAssurance, requireCsrf, securityRateLimit({ namespace: 'order-review', limit: 20, windowMs: 60 * 60_000 }), validateBody(reviewSchema), asyncRoute(async (req, res) => {
   const accountId = assertCustomerTenant(req);
-  const order = mongoose.isValidObjectId(req.params.orderId) ? await Order.findOne({ _id: req.params.orderId, tenantId: req.tenant!._id, usuarioId: accountId }) : null;
+  const order = mongoose.isValidObjectId(req.params.orderId) ? await Order.findOne({ _id: req.params.orderId, tenantId: req.tenant!._id, usuarioId: accountId, customerBinding: { $ne: 'pending' } }) : null;
   if (!order) throw new HttpError(404, 'Pedido nao encontrado.', 'NOT_FOUND');
   if (order.status !== 'Entregue') throw new HttpError(409, 'Somente pedidos entregues podem ser avaliados.', 'ORDER_NOT_DELIVERED');
   if (order.avaliacao?.nota) throw new HttpError(409, 'Este pedido ja foi avaliado.', 'ORDER_ALREADY_REVIEWED');
@@ -218,7 +222,11 @@ router.get('/me/loyalty', requireSession, requirePasswordAssurance, asyncRoute(a
   const settings = await StoreSettings.findOne({ tenantId: req.tenant!._id }).select('fidelidade_ativa pontos_por_real valor_ponto_reais').lean();
   const loyaltyEnabled = settings?.fidelidade_ativa === true;
   const products = loyaltyEnabled ? await Product.find({ tenantId: req.tenant!._id, ativo: { $ne: false }, esgotado: { $ne: true }, pode_resgatar: true, pontos_resgate: { $gt: 0 } }).select('nome imagem pontos_resgate').sort({ ordem_categoria: 1 }).lean() : [];
-  res.json({ success: true, enabled: loyaltyEnabled, balance: Number(user.pontos || 0), pointsPerReal: loyaltyEnabled ? Number(settings?.pontos_por_real || 0) : 0, eligibleProducts: products.map((product: any) => ({ id: String(product._id), name: product.nome, image: product.imagem || '', points: product.pontos_resgate, canRedeem: user.pontos >= product.pontos_resgate })) });
+  const [pending] = await Order.aggregate([
+    { $match: { tenantId: req.tenant!._id, usuarioId: user._id, customerBinding: 'verified', status: { $nin: ['Cancelado', 'Entregue'] } } },
+    { $group: { _id: null, points: { $sum: '$loyalty_points_expected' } } },
+  ]);
+  res.json({ success: true, enabled: loyaltyEnabled, pendingPoints: pending?.points || 0, balance: Number(user.pontos || 0), pointsPerReal: loyaltyEnabled ? Number(settings?.pontos_por_real || 0) : 0, eligibleProducts: products.map((product: any) => ({ id: String(product._id), name: product.nome, image: product.imagem || '', points: product.pontos_resgate, canRedeem: user.pontos >= product.pontos_resgate })) });
 }));
 
 const couponPreviewSchema = z.object({ code: z.string().trim().min(1).max(60), subtotalCents: z.number().int().min(0) });
@@ -255,7 +263,33 @@ router.get('/address-search', securityRateLimit({ namespace: 'address-search', l
   res.json({ success: true, suggestions: await searchDeliveryAddresses(query, city, state) });
 }));
 
-router.get('/tracking/:token', securityRateLimit({ namespace: 'public-tracking', limit: 60, windowMs: 5 * 60_000 }), asyncRoute(async (req, res) => {
+router.post('/me/orders/:orderId/claim', requireSession, requirePasswordAssurance, requireCsrf, securityRateLimit({ namespace: 'claim-order', limit: 30, windowMs: 300_000 }), validateBody(z.object({ token: z.string().regex(/^[a-zA-Z0-9_-]{40,60}$/) })), asyncRoute(async (req, res) => {
+  const accountId = assertCustomerTenant(req);
+  const tenantId = req.tenant!._id;
+  if (!mongoose.isValidObjectId(req.params.orderId)) throw new HttpError(404, 'Pedido não encontrado.', 'NOT_FOUND');
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({ _id: req.params.orderId, tenantId, usuarioId: accountId, trackingTokenHash: crypto.createHash('sha256').update(req.body.token).digest('hex') }).session(session);
+      if (!order) throw new HttpError(404, 'Comprovante não corresponde à conta.', 'NOT_FOUND');
+      if (order.customerBinding !== 'pending') return;
+      order.customerBinding = 'verified';
+      if (order.status === 'Entregue' && !order.loyaltyCreditApplied) {
+        const points = Number(order.loyalty_points_expected || 0);
+        await User.updateOne({ _id: accountId, tenantId }, { $inc: { pontos: points } }, { session });
+        order.pontos_creditados = points;
+        order.loyaltyCreditApplied = true;
+      }
+      await order.save({ session });
+    });
+  } finally {
+    await session.endSession();
+  }
+  res.json({ success: true });
+}));
+
+router.get('/tracking/:token', securityRateLimit({ namespace: 'tracking-network', limit: 3000, windowMs: 5 * 60_000 }), securityRateLimit({ namespace: 'public-tracking', limit: 60, windowMs: 5 * 60_000, target: (req) => String(req.params.token).slice(0, 64) }), asyncRoute(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   res.json({ success: true, tracking: await getPublicTracking(req.tenant!._id, req.params.token) });
 }));
 

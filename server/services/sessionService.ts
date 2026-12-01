@@ -14,6 +14,7 @@ type SessionIdentity = {
   accountType: 'admin' | 'customer';
   tenantId?: mongoose.Types.ObjectId;
   tokenVersion: number;
+  firstPasswordUntil?: Date;
   authLevel?: 'identified' | 'password';
   mfaVerified?: boolean;
   impersonatedBy?: mongoose.Types.ObjectId;

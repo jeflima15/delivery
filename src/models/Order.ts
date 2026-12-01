@@ -97,6 +97,8 @@ const OrderSchema = new mongoose.Schema({
   trackingTokenHash: { type: String, select: false },
   trackingToken: { type: String, select: false },
   trackingTokenPrefix: { type: String, index: true },
+  customerBinding: { type: String, enum: ['verified', 'pending'] },
+  checkoutSessionId: { type: mongoose.Schema.Types.ObjectId, select: false },
   usuarioId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User'

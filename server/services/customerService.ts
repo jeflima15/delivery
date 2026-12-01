@@ -32,10 +32,11 @@ export function customerDto(user: Record<string, any>) {
   };
 }
 
-export function identifiedCustomerDto(user: Record<string, any>) {
+export function identifiedCustomerDto(user: Record<string, any>, canCreatePassword = false) {
   return {
     id: String(user._id),
-    nome: user.nome,
+    canCreatePassword,
+    nome: canCreatePassword ? user.nome : '',
     telefone: user.telefone,
     hasPassword: Boolean(user.senha),
     email: '',

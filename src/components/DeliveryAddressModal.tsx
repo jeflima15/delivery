@@ -4,7 +4,7 @@ import { Loader2, MapPin, Search, Trash2, X, Plus } from 'lucide-react';
 import { customerApi } from '../features/customer/api';
 import {
   getLocalAddresses,
-  getLastAddress,
+  checkoutAddressScope, getLastAddress,
   saveLastAddress,
   removeLocalAddress,
   type SavedCustomerAddress,
@@ -53,6 +53,7 @@ export default function DeliveryAddressModal({
   canSaveAddress = false,
   storeSettings,
 }: Props) {
+  const addressScope = checkoutAddressScope(tenantSlug, canSaveAddress ? user?.id : undefined);
   const [mode, setMode] = useState<'choose' | 'form'>('choose');
   const [form, setForm] = useState(empty);
   const [loading, setLoading] = useState(false);
@@ -75,7 +76,7 @@ export default function DeliveryAddressModal({
     if (!isOpen) return;
 
     // Carrega endereços salvos localmente
-    const savedLocal = getLocalAddresses(tenantSlug);
+    const savedLocal = getLocalAddresses(addressScope);
     setLocalAddresses(savedLocal);
 
     const userAddrs = user?.enderecos || [];
@@ -85,7 +86,7 @@ export default function DeliveryAddressModal({
       setMode('choose');
     } else {
       // Se não há nenhum endereço salvo, abre direto no formulário com prefill se houver
-      const last = getLastAddress(tenantSlug);
+      const last = getLastAddress(addressScope);
       if (last) {
         setForm({
           cep: last.cep || '',
@@ -108,7 +109,7 @@ export default function DeliveryAddressModal({
     setSuggestions([]);
     setSearchingAddress(false);
     setAddressSearchFeedback('');
-  }, [isOpen, tenantSlug, user]);
+  }, [isOpen, addressScope, user]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -159,7 +160,7 @@ export default function DeliveryAddressModal({
   if (!isOpen) return null;
 
   const select = (address: any) => {
-    const formatted = saveLastAddress(tenantSlug, address);
+    const formatted = saveLastAddress(addressScope, address);
     onConfirmDelivery({
       ...formatted,
       enderecoCompleto:
@@ -249,8 +250,8 @@ export default function DeliveryAddressModal({
   };
 
   const handleDeleteLocal = (id: string) => {
-    removeLocalAddress(tenantSlug, id);
-    const updated = getLocalAddresses(tenantSlug);
+    removeLocalAddress(addressScope, id);
+    const updated = getLocalAddresses(addressScope);
     setLocalAddresses(updated);
     if (updated.length === 0 && (!user?.enderecos || user.enderecos.length === 0)) {
       setMode('form');

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 
 for (const width of [393, 1440]) {
   test(`scheduled checkout reserves a slot and shows manual deposit at ${width}px`, async ({ page }, testInfo) => {
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1:4173\/)/, route => route.abort());
     await page.setViewportSize({ width, height: 900 });
     const product = { _id: '507f1f77bcf86cd799439012', categoriaId: '507f1f77bcf86cd799439011', nome: 'Bolo artesanal', descricao: 'Bolo personalizado para celebrar com sua familia.', destaque: true, preco: 100, ativo: true, esgotado: false, grupos_adicionais: [], preorder: { immediateAllowed: false, scheduledAllowed: true, minLeadMinutes: 2880, acceptingPreorders: true } };
     const preorders = { enabled: true, acceptingPreorders: true, salesMode: 'scheduled_only', minLeadMinutes: 2880, maxAdvanceDays: 30, depositPercent: 50, timezone: 'America/Sao_Paulo' };
@@ -17,7 +18,7 @@ for (const width of [393, 1440]) {
     });
     await page.route('**/api/customer/stores/encomenda-e2e/**', (route) => {
       const path = new URL(route.request().url()).pathname;
-      if (path.endsWith('/auth/session')) return route.fulfill({ json: { success: true, authenticated: true, passwordVerified: true, user: { id: '507f1f77bcf86cd799439013', nome: 'Cliente teste', telefone: '24999999999', enderecos: [] } } });
+      if (path.endsWith('/auth/session')) return route.fulfill({ json: { success: true, authenticated: true, passwordVerified: width !== 393, user: { id: '507f1f77bcf86cd799439013', nome: 'Cliente teste', telefone: '24999999999', enderecos: [] } } });
       if (path.includes('/tracking/')) return route.fulfill({ json: { success: true, tracking: { orderNumber: 1, status: 'Pendente', deliveryType: 'pickup', total: 100, frete: 0, paidCents: 0, metodo_pagamento: 'pix', itens: [{ nome: 'Bolo artesanal', quantidade: 1, subtotal: 100 }], preorder: { date: availableDate, startTime: '09:00', endTime: '10:00', depositCents: 5000, pixKey: 'pix@atelie.test' } } } });
       if (path.endsWith('/preorders/availability')) {
         const { date } = route.request().postDataJSON();
@@ -25,7 +26,7 @@ for (const width of [393, 1440]) {
       }
       if (path.endsWith('/orders') && route.request().method() === 'POST') {
         submitted = route.request().postDataJSON();
-        return route.fulfill({ json: { success: true, orderId: '507f1f77bcf86cd799439099', orderNumber: 1, trackingToken: 'test-token', totalCents: 10000, preorder: { ...submitted.preorder, startTime: '09:00', endTime: '10:00', timezone: preorders.timezone, depositCents: 5000, pixKey: 'pix@atelie.test' } } });
+        return route.fulfill({ json: { success: true, orderId: '507f1f77bcf86cd799439099', orderNumber: 1, trackingToken: 'a'.repeat(43), totalCents: 10000, preorder: { ...submitted.preorder, startTime: '09:00', endTime: '10:00', timezone: preorders.timezone, depositCents: 5000, pixKey: 'pix@atelie.test' } } });
       }
       return route.fulfill({ json: { success: true, orders: [], order: null } });
     });
@@ -68,6 +69,8 @@ for (const width of [393, 1440]) {
     await page.getByRole('button', { name: 'Acompanhar pedido', exact: true }).click();
     const tracking = page.getByRole('main', { name: 'Acompanhar pedido' });
     await expect(tracking.getByRole('heading', { name: 'Pedido recebido' })).toBeVisible();
+    await page.reload();
+    await expect(tracking.getByRole('heading', { name: 'Pedido recebido' })).toBeVisible();
     await expect(page).toHaveTitle('Atelie E2E');
     await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/brand/atelie-logo.png');
     await expect(tracking.getByRole('button', { name: 'Copiar chave Pix', exact: true })).toBeHidden();
@@ -82,5 +85,9 @@ for (const width of [393, 1440]) {
     await expect(page.locator('footer')).toBeHidden();
     await expect(page.getByText('Pedido realizado com sucesso!', { exact: false })).toBeHidden({ timeout: 10000 });
     await page.screenshot({ path: testInfo.outputPath(`tracking-${width}.png`) });
+    await tracking.getByRole('button', { name: 'Voltar', exact: true }).click();
+    await page.reload();
+    await page.getByRole('button', { name: 'Acompanhar meu último pedido' }).click();
+    await expect(tracking.getByRole('heading', { name: 'Pedido recebido' })).toBeVisible();
   });
 }

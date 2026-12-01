@@ -1,3 +1,4 @@
+import { isTenantOrderReference } from '../../server/services/storageService';
 import { describe, expect, it, beforeAll, afterAll, afterEach } from 'vitest';
 import { safeUrlSchema } from '../../server/routes/tenantOperations';
 import { publicSettingsDto, publicProductDto, publicStoreProductsDto, publicCategoryDto, publicHomeBlockDto } from '../../server/routes/public';
@@ -278,7 +279,7 @@ describe('Security Requirements Unit Tests', () => {
         enderecos: [{ rua: 'Rua Secreta' }],
       });
 
-      expect(dto.nome).toBe('Carlos Eduardo da Silva');
+      expect(dto.nome).toBe('');
       expect(dto.telefone).toBe('11987654321');
       expect(dto.hasPassword).toBe(true);
       expect(dto.email).toBe('');
@@ -397,4 +398,13 @@ describe('Security Requirements Unit Tests', () => {
       expect(updatedCustomer?.pontos).toBe(150); // 200 - 50 = 150
     });
   });
+});
+
+it('aceita somente a referência canônica gerada para a própria loja', () => {
+  const tenant = new mongoose.Types.ObjectId();
+  const path = `tenants/${tenant}/order-references/${crypto.randomUUID()}.webp`;
+  expect(isTenantOrderReference(tenant, 'order-references', path)).toBe(true);
+  expect(isTenantOrderReference(new mongoose.Types.ObjectId(), 'order-references', path)).toBe(false);
+  expect(isTenantOrderReference(tenant, 'produtos', path)).toBe(false);
+  expect(isTenantOrderReference(tenant, 'order-references', path + '/extra')).toBe(false);
 });

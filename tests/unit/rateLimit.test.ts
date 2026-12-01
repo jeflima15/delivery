@@ -10,6 +10,6 @@ it('bloqueia requisicoes acima do limite local de desenvolvimento', async () => 
   app.use(errorHandler);
   await request(app).get('/limited').set('User-Agent', 'rate-test').expect(200);
   await request(app).get('/limited').set('User-Agent', 'rate-test').expect(200);
-  const response = await request(app).get('/limited').set('User-Agent', 'rate-test').expect(429);
+  const response = await request(app).get('/limited').set('User-Agent', 'other-client').expect('Retry-After', /^\d+$/).expect(429);
   expect(response.body.error.code).toBe('RATE_LIMITED');
 });

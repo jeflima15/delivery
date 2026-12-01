@@ -38,11 +38,22 @@ export const formatFullAddress = (addr: Partial<SavedCustomerAddress>) => {
   return `${streetPart}${compPart}${neighborhoodPart}${cityStatePart}`.trim();
 };
 
+export function checkoutAddressScope(tenantSlug: string | null | undefined, verifiedAccount?: string) {
+  return `${tenantSlug || 'global'}:${verifiedAccount || 'checkout'}`;
+}
+
+export function clearCheckoutAddresses(scope: string) {
+  try {
+    sessionStorage.removeItem(`podevir_customer_last_address_${scope}`);
+    sessionStorage.removeItem(`podevir_customer_addresses_${scope}`);
+  } catch { /* Browser storage is optional. */ }
+}
+
 export const getLocalAddresses = (tenantSlug?: string | null): SavedCustomerAddress[] => {
   if (typeof window === 'undefined') return [];
   const key = `podevir_customer_addresses_${tenantSlug || 'global'}`;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = sessionStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -55,7 +66,7 @@ export const getLastAddress = (tenantSlug?: string | null): SavedCustomerAddress
   if (typeof window === 'undefined') return null;
   const key = `podevir_customer_last_address_${tenantSlug || 'global'}`;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = sessionStorage.getItem(key);
     if (!raw) {
       const all = getLocalAddresses(tenantSlug);
       return all.length > 0 ? all[0] : null;
@@ -92,7 +103,7 @@ export const saveLastAddress = (tenantSlug: string | null | undefined, address: 
   try {
     // 1. Salva como último endereço usado
     const lastKey = `podevir_customer_last_address_${tenantSlug || 'global'}`;
-    localStorage.setItem(lastKey, JSON.stringify(formatted));
+    sessionStorage.setItem(lastKey, JSON.stringify(formatted));
 
     // 2. Salva ou atualiza na lista de endereços locais
     const listKey = `podevir_customer_addresses_${tenantSlug || 'global'}`;
@@ -107,9 +118,9 @@ export const saveLastAddress = (tenantSlug: string | null | undefined, address: 
         )
     );
     const updatedList = [formatted, ...filtered].slice(0, 10);
-    localStorage.setItem(listKey, JSON.stringify(updatedList));
+    sessionStorage.setItem(listKey, JSON.stringify(updatedList));
   } catch (e) {
-    console.warn('Erro ao salvar endereço no localStorage:', e);
+    console.warn('Erro ao salvar endereço no sessionStorage:', e);
   }
 
   return formatted;
@@ -121,19 +132,19 @@ export const removeLocalAddress = (tenantSlug: string | null | undefined, addres
     const listKey = `podevir_customer_addresses_${tenantSlug || 'global'}`;
     const currentList = getLocalAddresses(tenantSlug);
     const updatedList = currentList.filter((a) => a.id !== addressId);
-    localStorage.setItem(listKey, JSON.stringify(updatedList));
+    sessionStorage.setItem(listKey, JSON.stringify(updatedList));
 
     const last = getLastAddress(tenantSlug);
     if (last && last.id === addressId) {
       const lastKey = `podevir_customer_last_address_${tenantSlug || 'global'}`;
       if (updatedList.length > 0) {
-        localStorage.setItem(lastKey, JSON.stringify(updatedList[0]));
+        sessionStorage.setItem(lastKey, JSON.stringify(updatedList[0]));
       } else {
-        localStorage.removeItem(lastKey);
+        sessionStorage.removeItem(lastKey);
       }
     }
   } catch (e) {
-    console.warn('Erro ao remover endereço do localStorage:', e);
+    console.warn('Erro ao remover endereço do sessionStorage:', e);
   }
 };
 

@@ -52,5 +52,5 @@ function AppRoute() {
   if (reservedRoutes.has(first)) return <NotFound />;
   if (segments.length >= 2 && segments[1] === 'admin') return <ToastProvider><Suspense fallback={routeFallback}><TenantAdminDashboard slug={first} /></Suspense></ToastProvider>;
   if (segments.length > 1) return <NotFound />;
-  return <Suspense fallback={routeFallback}><StorefrontApp tenantSlug={first} /></Suspense>;
+  return <Suspense fallback={routeFallback}><StorefrontApp key={first} tenantSlug={first} /></Suspense>;
 }

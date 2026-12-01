@@ -29,7 +29,7 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, _next) => {
     : error.message;
 
   if (status === 500) {
-    console.error(JSON.stringify({ level: 'error', requestId: req.requestId, path: req.path, message: error?.message, stack: error?.stack }));
+    console.error(JSON.stringify({ level: 'error', requestId: req.requestId, route: req.route?.path, message: error?.message, stack: error?.stack }));
   }
 
   const fieldErrors = error instanceof ZodError ? error.flatten().fieldErrors : undefined;

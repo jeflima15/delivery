@@ -54,41 +54,18 @@ export async function createTenantUpload(tenantId: mongoose.Types.ObjectId, targ
   return { bucket: destination.bucket, path, token: data.token, publicUrl: publicData.publicUrl };
 }
 
+export function isTenantOrderReference(tenantId: mongoose.Types.ObjectId, bucket: string, path: string) {
+  const [root, owner, folder, filename, ...extra] = path.split('/');
+  return bucket === storageTargets.orderReference.bucket && root === 'tenants' && owner === String(tenantId)
+    && folder === storageTargets.orderReference.folder && extra.length === 0
+    && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.webp$/.test(filename || '');
+}
+
 export async function createTenantReadUrl(tenantId: mongoose.Types.ObjectId, bucket: string, path: string) {
-  const prefix = `tenants/${tenantId}/order-references/`;
-  if (bucket !== storageTargets.orderReference.bucket || !path.startsWith(prefix)) throw new HttpError(404, 'Imagem nao encontrada.', 'NOT_FOUND');
+  if (!isTenantOrderReference(tenantId, bucket, path)) throw new HttpError(404, 'Imagem nao encontrada.', 'NOT_FOUND');
   const { data, error } = await client().storage.from(bucket).createSignedUrl(path, 5 * 60);
   if (error || !data?.signedUrl) throw new HttpError(404, 'Imagem nao encontrada.', 'NOT_FOUND');
   return data.signedUrl;
-}
-
-export async function deleteStoredFile(publicUrl?: string | null): Promise<boolean> {
-  if (!publicUrl || typeof publicUrl !== 'string') return false;
-  try {
-    const marker = '/storage/v1/object/public/';
-    const index = publicUrl.indexOf(marker);
-    if (index === -1) return false;
-
-    const relative = publicUrl.slice(index + marker.length);
-    const slashIndex = relative.indexOf('/');
-    if (slashIndex === -1) return false;
-
-    const bucket = relative.slice(0, slashIndex);
-    const filePath = relative.slice(slashIndex + 1);
-
-    if (!bucket || !filePath) return false;
-
-    const supabase = client();
-    const { error } = await supabase.storage.from(bucket).remove([filePath]);
-    if (error) {
-      console.warn(`[storage] Falha ao remover arquivo ${filePath} do bucket ${bucket}:`, error.message);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.warn('[storage] Exceção ao deletar arquivo do storage:', err);
-    return false;
-  }
 }
 
 export const CATALOG_IMPORT_TEMP_BUCKET = 'catalog-import-temp';
@@ -200,26 +177,6 @@ export async function verifyCatalogImportImage(input: {
   return { ...target, size: buffer.length, sha256: crypto.createHash('sha256').update(buffer).digest('hex') };
 }
 
-export async function cleanupCatalogImportImages(input: {
-  tenantId: mongoose.Types.ObjectId | string;
-  importId: mongoose.Types.ObjectId | string;
-  keepUrls?: string[];
-}) {
-  const prefix = `tenants/${input.tenantId}/catalog-imports/${input.importId}/images`;
-  const keepPaths = new Set((input.keepUrls || []).map((url) => {
-    try { return validateCatalogImportImageUrl(input.tenantId, input.importId, url).path; } catch { return ''; }
-  }).filter(Boolean));
-  const supabase = client();
-  const { data, error } = await supabase.storage.from(storageTargets.product.bucket).list(prefix, { limit: 1000 });
-  if (error) return false;
-  const remove = (data || []).map((entry) => `${prefix}/${entry.name}`).filter((path) => !keepPaths.has(path));
-  if (remove.length) {
-    const { error: removeError } = await supabase.storage.from(storageTargets.product.bucket).remove(remove);
-    if (removeError) return false;
-  }
-  return true;
-}
-
 function matchesMagic(buffer: Buffer, mimeType: string): boolean {
   if (mimeType === 'application/pdf') return buffer.subarray(0, 5).toString('ascii') === '%PDF-';
   if (mimeType === 'image/jpeg') return buffer.length > 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
@@ -270,8 +227,8 @@ export async function downloadPrivateStorageFile(bucket: string, path: string): 
   return Buffer.from(arrayBuffer);
 }
 
-export async function deletePrivateStorageFile(bucket: string, path: string): Promise<boolean> {
-  if (!bucket || !path) return false;
+export async function deleteCatalogImportSource(tenantId: mongoose.Types.ObjectId, importId: mongoose.Types.ObjectId, bucket: string, path: string): Promise<boolean> {
+  validateCatalogImportSourcePath(tenantId, importId, bucket, path);
   try {
     const supabase = client();
     const { error } = await supabase.storage.from(bucket).remove([path]);

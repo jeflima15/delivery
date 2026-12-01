@@ -14,6 +14,7 @@ interface OrderTrackingProps {
   hasPasswordAssurance: boolean;
   storePhone?: string;
   storeAddress?: string;
+  onAuthenticate?: () => void;
   onBack: () => void;
   tenantSlug?: string | null;
 }
@@ -24,12 +25,15 @@ export default function OrderTracking({
   hasPasswordAssurance,
   storePhone,
   storeAddress,
+  onAuthenticate,
   onBack,
   tenantSlug,
 }: OrderTrackingProps) {
   const [pedido, setPedido] = useState<any>(null);
   const [authenticatedOrder, setAuthenticatedOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [claimMessage, setClaimMessage] = useState('');
+  const [claimBusy, setClaimBusy] = useState(false);
   const [copyMessage, setCopyMessage] = useState('');
 
   useEffect(() => {
@@ -148,8 +152,17 @@ export default function OrderTracking({
   return <main aria-label="Acompanhar pedido" className="mx-auto max-w-xl space-y-4 px-4 py-4 sm:py-6">
     <div className="flex items-center justify-between gap-3">
       <button onClick={onBack} className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-gray-600"><ArrowLeft className="h-4 w-4" /> Voltar</button>
+      <button className="min-h-11" onClick={async () => {
+        const url = new URL(window.location.pathname, window.location.origin);
+        url.hash = `pedido=${orderId}.${trackingToken}`;
+        try {
+          await navigator.clipboard.writeText(url.href);
+          setCopyMessage('Link privado copiado.');
+        } catch { setCopyMessage('Não foi possível copiar o link. Tente novamente.'); }
+      }}>Copiar link privado</button>
       <span className="text-sm text-gray-500">Pedido {formatOrderReference(pedido)}</span>
     </div>
+    {copyMessage && <p role="status">{copyMessage}</p>}
     <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white">
       <section className="space-y-4 p-4">
         <h1 aria-live="polite" className="text-xl font-bold text-gray-900">{pedido.status === 'Pendente' ? 'Pedido recebido' : getOrderStatusLabel(pedido.status, pedido.tipo_entrega)}</h1>
@@ -167,6 +180,21 @@ export default function OrderTracking({
         </div> : deliveryEstimate && <p className="text-sm text-gray-600">{isPickup || isDineIn ? 'Preparo informado' : 'Previsão informada'}: {deliveryEstimate}</p>}
       </section>
 
+      {(pedido.pendingPoints > 0 || pedido.needsClaim) && <section className="space-y-2 p-4">
+        {pedido.pendingPoints > 0 && <p>{pedido.pendingPoints} pontos pendentes neste pedido.</p>}
+        {pedido.needsClaim && <button disabled={claimBusy} className="min-h-11 font-semibold" onClick={async () => {
+          if (!hasPasswordAssurance) { onAuthenticate?.(); return; }
+          if (!tenantSlug) return;
+          setClaimBusy(true);
+          try {
+            await customerApi(tenantSlug).claim(orderId, trackingToken);
+            setPedido((previous: typeof pedido) => ({ ...previous, needsClaim: false, pendingPoints: previous.status === 'Entregue' ? 0 : previous.pendingPoints }));
+            setClaimMessage('Pedido vinculado à conta.');
+          } catch (error) { setClaimMessage(error instanceof Error ? error.message : 'Tente novamente.'); }
+          finally { setClaimBusy(false); }
+        }}>{hasPasswordAssurance ? 'Salvar pedido na minha conta' : 'Entrar para salvar pedido'}</button>}
+      </section>}
+      {claimMessage && <p role="status">{claimMessage}</p>}
       {pedido.preorder && <section aria-label="Pagamento da encomenda" className="space-y-2 border-t border-gray-100 p-4">
         <p className={`text-sm font-semibold ${isCancelled ? 'text-gray-600' : depositMissing > 0 ? 'text-amber-800' : 'text-emerald-700'}`}>{paymentLabel}</p>
         <p className="text-sm text-gray-600">{isCancelled ? `Valor ainda registrado: ${money(paid / 100)}` : `Pago: ${money(paid / 100)} · Restante: ${money(balance / 100)}`}</p>
@@ -175,7 +203,6 @@ export default function OrderTracking({
           <div className="space-y-2 rounded-xl bg-gray-50 p-3 text-sm">
             <p className="break-all select-all">{pedido.preorder.pixKey}</p>
             <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(pedido.preorder.pixKey); setCopyMessage('Chave copiada.'); } catch { setCopyMessage('Selecione a chave acima para copiar.'); } }} className="min-h-11 rounded-lg store-bg-primary store-text-on-primary px-4 font-semibold">Copiar chave Pix</button>
-            {copyMessage && <p role="status">{copyMessage}</p>}
             {pedido.preorder.pixInstructions && <p className="whitespace-pre-wrap text-gray-600">{pedido.preorder.pixInstructions}</p>}
             <p className="text-xs leading-5 text-gray-600">Confira o destinatário no banco. A loja confirma o recebimento; enviar comprovante não altera o pagamento automaticamente.</p>
           </div>

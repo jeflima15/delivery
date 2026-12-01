@@ -22,6 +22,7 @@ async function hydrateSession(req: Request): Promise<boolean> {
     sessionId: session._id as mongoose.Types.ObjectId,
     accountId: session.accountId as mongoose.Types.ObjectId,
     accountType: session.accountType,
+    registrationBound: session.accountType === 'customer' && session.firstPasswordUntil > new Date(),
     authLevel: session.accountType === 'customer' && session.authLevel !== 'password' ? 'identified' : 'password',
     tenantId: session.tenantId as mongoose.Types.ObjectId | undefined,
     permissions: [],

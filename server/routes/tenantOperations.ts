@@ -33,7 +33,6 @@ import { reaisToCents } from '../domain/money.js';
 import { paymentMethodLabel } from '../../src/lib/paymentMethods.js';
 import {
   createTenantReadUrl,
-  deleteStoredFile,
 } from '../services/storageService.js';
 import { createManualPreorder } from '../services/manualOrderService.js';
 import { getEnv } from '../config/env.js';
@@ -383,7 +382,7 @@ async function salesMetrics(tenantId: mongoose.Types.ObjectId, from: Date, to: D
 
 async function newCustomerCount(tenantId: mongoose.Types.ObjectId, from: Date, to: Date) {
   const rows = await Order.aggregate([
-    { $match: { tenantId, status: { $ne: 'Cancelado' }, usuarioId: { $ne: null } } },
+    { $match: { tenantId, status: { $ne: 'Cancelado' }, customerBinding: { $ne: 'pending' }, usuarioId: { $ne: null } } },
     { $group: { _id: '$usuarioId', firstPurchase: { $min: '$createdAt' } } },
     { $match: { firstPurchase: { $gte: from, $lte: to } } },
     { $count: 'count' },
@@ -407,7 +406,7 @@ function customerAnalyticsBase(tenantId: mongoose.Types.ObjectId, search = ''): 
       from: 'orders',
       let: { userId: '$_id', tenant: '$tenantId' },
       pipeline: [
-        { $match: { $expr: { $and: [{ $eq: ['$usuarioId', '$$userId'] }, { $eq: ['$tenantId', '$$tenant'] }, { $ne: ['$status', 'Cancelado'] }] } } },
+        { $match: { customerBinding: { $ne: 'pending' }, $expr: { $and: [{ $eq: ['$usuarioId', '$$userId'] }, { $eq: ['$tenantId', '$$tenant'] }, { $ne: ['$status', 'Cancelado'] }] } } },
         { $project: { createdAt: 1, totalCalc: centsExpression('total_centavos', 'total') } },
       ],
       as: 'validOrders',
@@ -952,7 +951,7 @@ router.patch('/orders/:id/status', requireCsrf, requirePermission('orders:write'
         await User.updateOne({ _id: order.usuarioId, tenantId: req.tenant!._id }, { $inc: { pontos: order.pontos_utilizados } }, { session });
         order.loyaltyRedeemReverted = true;
       }
-      if (order.usuarioId && req.body.status === 'Entregue' && !order.loyaltyCreditApplied) {
+      if (order.usuarioId && order.customerBinding !== 'pending' && req.body.status === 'Entregue' && !order.loyaltyCreditApplied) {
         const hasCheckoutSnapshot = typeof order.loyalty_enabled_at_checkout === 'boolean';
         // Legacy orders have no checkout snapshot, so they retain the prior delivery-time rule.
         const legacySettings = hasCheckoutSnapshot
@@ -1185,14 +1184,13 @@ router.put('/products/:id', requireCsrf, requirePermission('catalog:write'), val
     await audit(req, { action: 'PRODUCT_UPDATED', targetType: 'Product', targetId: req.params.id, before, after: product }, session);
     return { before, product };
   });
-  if (result.before.imagem && req.body.imagem !== undefined && result.before.imagem !== req.body.imagem) void deleteStoredFile(result.before.imagem);
   const product = result.product;
   res.json({ success: true, product });
 }));
 
 router.delete('/products/:id', requireCsrf, requirePermission('catalog:write'), asyncRoute(async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'Produto nao encontrado.', 'NOT_FOUND');
-  const product = await withCatalogMutation(req.tenant!._id, async (session) => {
+  await withCatalogMutation(req.tenant!._id, async (session) => {
     const usedBy = await Product.countDocuments({ tenantId: req.tenant!._id, tipo: 'combo', $or: [{ 'combo_etapas.opcoes.produtoId': req.params.id }, { 'combo_itens_fixos.produtoId': req.params.id }] }).session(session);
     if (usedBy > 0) throw new HttpError(409, `Este produto esta sendo utilizado por ${usedBy} combo${usedBy === 1 ? '' : 's'}. Remova-o dos combos antes de excluir.`, 'PRODUCT_USED_BY_COMBO');
     const deleted = await Product.findOneAndDelete({ _id: req.params.id, tenantId: req.tenant!._id }, { session }).lean();
@@ -1200,7 +1198,6 @@ router.delete('/products/:id', requireCsrf, requirePermission('catalog:write'), 
     await audit(req, { action: 'PRODUCT_DELETED', targetType: 'Product', targetId: req.params.id, before: deleted }, session);
     return deleted;
   });
-  if (product.imagem) void deleteStoredFile(product.imagem);
   res.json({ success: true });
 }));
 
@@ -1545,12 +1542,6 @@ const settingsUpdateHandlers = [requireCsrf, requirePermission('settings:write')
     }
     return saved;
   }) : await update();
-  if (before?.logo_url && req.body.logo_url !== undefined && before.logo_url !== req.body.logo_url) {
-    void deleteStoredFile(before.logo_url);
-  }
-  if (before?.capa_url && req.body.capa_url !== undefined && before.capa_url !== req.body.capa_url) {
-    void deleteStoredFile(before.capa_url);
-  }
   await audit(req, { action: 'SETTINGS_UPDATED', targetType: 'StoreSettings', targetId: settings!._id.toString(), before, after: settings })
     .catch((error) => console.warn('[settings] Settings saved, but audit failed.', error));
   res.json({ success: true, settings });
@@ -1683,27 +1674,12 @@ router.put('/home-blocks/:id', requireCsrf, requirePermission('settings:write'),
   const block = await HomeBlock.findOneAndUpdate({ _id: req.params.id, tenantId: req.tenant!._id }, { $set: req.body }, { returnDocument: 'after', runValidators: true }).lean();
   if (!block) throw new HttpError(404, 'Bloco nao encontrado.', 'NOT_FOUND');
 
-  // Remocao de imagens antigas substituidas do Supabase Storage
-  const newImages = new Set([block.imagem_desktop, block.imagem_mobile, block.modal_imagem].filter(Boolean));
-  const oldImages = [before.imagem_desktop, before.imagem_mobile, before.modal_imagem].filter(Boolean);
-  for (const oldUrl of oldImages) {
-    if (!newImages.has(oldUrl)) {
-      void deleteStoredFile(oldUrl);
-    }
-  }
-
   await audit(req, { action: 'HOME_BLOCK_UPDATED', targetType: 'HomeBlock', targetId: req.params.id, before, after: block });
   res.json({ success: true, block });
 }));
 router.delete('/home-blocks/:id', requireCsrf, requirePermission('settings:write'), asyncRoute(async (req, res) => {
   const block = await HomeBlock.findOneAndDelete({ _id: req.params.id, tenantId: req.tenant!._id }).lean();
   if (!block) throw new HttpError(404, 'Bloco nao encontrado.', 'NOT_FOUND');
-
-  // Remocao das imagens do bloco excluido no Supabase Storage
-  const images = new Set([block.imagem_desktop, block.imagem_mobile, block.modal_imagem].filter(Boolean));
-  for (const imageUrl of images) {
-    void deleteStoredFile(imageUrl);
-  }
 
   await audit(req, { action: 'HOME_BLOCK_DELETED', targetType: 'HomeBlock', targetId: req.params.id, before: block });
   res.json({ success: true });
@@ -1819,7 +1795,7 @@ router.get('/customers/:id', requirePermission('customers:read'), asyncRoute(asy
   if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, 'Cliente nao encontrado.', 'NOT_FOUND');
   const [customer, orders] = await Promise.all([
     User.findOne({ _id: req.params.id, tenantId: req.tenant!._id }).select('-senha -tokenVersion').lean(),
-    Order.find({ tenantId: req.tenant!._id, usuarioId: req.params.id })
+    Order.find({ tenantId: req.tenant!._id, usuarioId: req.params.id, customerBinding: { $ne: 'pending' } })
       .select('-trackingTokenHash')
       .sort({ createdAt: -1 })
       .limit(50)

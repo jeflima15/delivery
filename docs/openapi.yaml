@@ -125,6 +125,20 @@ paths:
     post:
       summary: Autentica telefone e senha no tenant
       responses: { '200': { description: Perfil e cookies emitidos }, '401': { description: Credenciais invalidas } }
+  /api/customer/stores/{slug}/auth/register-fast:
+    post:
+      summary: Cria cadastro sem senha e emite sessão identificada
+      responses: { '201': { description: Cadastro criado }, '409': { description: Conta existente } }
+  /api/customer/stores/{slug}/auth/password/first:
+    post:
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      summary: Define a primeira senha na sessão recente que criou a conta
+      responses: { '200': { description: Sessão com senha }, '403': { description: Cadastro fora da sessão original }, '409': { description: Senha já definida } }
+  /api/customer/stores/{slug}/me/orders/{orderId}/claim:
+    post:
+      security: [{ sessionCookie: [], csrfToken: [] }]
+      summary: Vincula pedido à conta autenticada com o token do comprovante
+      responses: { '200': { description: Pedido vinculado }, '404': { description: Conta ou comprovante incompatível } }
   /api/customer/stores/{slug}/auth/session:
     get:
       summary: Restaura sessao da loja

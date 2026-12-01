@@ -48,6 +48,7 @@ test('raiz renderiza a plataforma sem carregar APIs da loja', async ({ page }) =
 });
 
 test('vitrine mobile preserva sacola, valida telefone inline e abre cadastro sem API legada', async ({ page }) => {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1:4173\/)/, route => route.abort());
   await page.setViewportSize({ width: 393, height: 852 });
   await mockPublicStore(page);
   const legacyRequests: string[] = [];
@@ -89,6 +90,18 @@ test('vitrine mobile preserva sacola, valida telefone inline e abre cadastro sem
   await expect(dialog.getByPlaceholder('DD/MM/AAAA')).toBeVisible();
   expect(identifiedPhones.map((phone) => phone.slice(-11))).toEqual(['24999999910', '24999999911']);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cart:loja-e2e') || '[]'))).toHaveLength(1);
+  const user = { id: '507f1f77bcf86cd799439013', nome: 'Cliente Teste', telefone: '24999999911', canCreatePassword: true, hasPassword: false };
+  await page.route('**/auth/register-fast', route => route.fulfill({ json: { authenticated: true, user } }));
+  await page.route('**/auth/password/first', route => route.fulfill({ json: { passwordVerified: true, user: { ...user, hasPassword: true } } }));
+  await page.route('**/me/orders?*', route => route.fulfill({ json: { items: [], pagination: { total: 0 } } }));
+  await dialog.getByPlaceholder('Nome completo').fill(user.nome);
+  await confirm.click();
+  await page.getByText('Pedidos', { exact: true }).last().click();
+  await expect(dialog.getByRole('heading', { name: 'Crie sua senha' })).toBeVisible();
+  await dialog.locator('input[type=password]').nth(0).fill('SenhaLocal123');
+  await dialog.locator('input[type=password]').nth(1).fill('SenhaLocal123');
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
   expect(legacyRequests).toEqual([]);
 });
 

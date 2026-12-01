@@ -124,11 +124,15 @@ async function replayOwnedOrder(
   tenantId: mongoose.Types.ObjectId,
   accountId: mongoose.Types.ObjectId,
   hash: string,
+  options: { sessionId?: mongoose.Types.ObjectId; authLevel?: 'identified' | 'password' },
 ) {
   const body = record.responseBody;
   if (record.status !== 'completed' || !body || typeof body !== 'object'
     || !('orderId' in body) || !mongoose.isValidObjectId(body.orderId)
-    || !await Order.exists({ _id: body.orderId, tenantId, usuarioId: accountId })
+    || !await Order.exists({ _id: body.orderId, tenantId, usuarioId: accountId, $or: [
+      ...(options.sessionId ? [{ checkoutSessionId: options.sessionId }] : [{ checkoutSessionId: { $exists: false } }]),
+      ...(options.authLevel === 'password' ? [{ customerBinding: { $ne: 'pending' } }] : []),
+    ] })
     || record.requestHash !== hash) {
     throw new HttpError(409, 'Nao foi possivel reutilizar esta tentativa de pedido.', 'IDEMPOTENCY_CONFLICT');
   }
@@ -140,11 +144,11 @@ export async function createAuthoritativeOrder(
   accountId: mongoose.Types.ObjectId,
   idempotencyKey: string,
   input: CreateOrderInput,
-  options: { timezone?: string; now?: Date; authLevel?: 'identified' | 'password' } = {},
+  options: { timezone?: string; now?: Date; registrationBound?: boolean; sessionId?: mongoose.Types.ObjectId; authLevel?: 'identified' | 'password' } = {},
 ) {
   const hash = requestHash(input);
   const previous = await IdempotencyRecord.findOne({ tenantId, scope: 'create-order', key: idempotencyKey }).lean();
-  if (previous) return replayOwnedOrder(previous, tenantId, accountId, hash);
+  if (previous) return replayOwnedOrder(previous, tenantId, accountId, hash, options);
 
   const now = options.now || new Date();
   const session = await mongoose.startSession();
@@ -186,6 +190,7 @@ export async function createAuthoritativeOrder(
       if (!allowedPayment[input.paymentMethod]) throw new HttpError(409, 'Forma de pagamento indisponivel.', 'PAYMENT_DISABLED');
       const customer = await User.findOne({ _id: accountId, tenantId }).session(session);
       if (!customer) throw new HttpError(401, 'Conta nao encontrada.', 'INVALID_SESSION');
+      if (input.addressId && options.authLevel !== 'password') throw new HttpError(403, 'Confirme sua senha para usar um endereço salvo.', 'PASSWORD_REQUIRED');
       const savedAddress = input.deliveryType === 'delivery' && input.addressId ? customer.enderecos.id(input.addressId) : null;
       const address = savedAddress || (input.deliveryType === 'delivery' ? input.deliveryAddress : null);
       if (input.deliveryType === 'delivery' && !address) throw new HttpError(409, 'Selecione ou informe um endereco.', 'ADDRESS_REQUIRED');
@@ -495,7 +500,9 @@ export async function createAuthoritativeOrder(
         trackingTokenHash: crypto.createHash('sha256').update(trackingToken).digest('hex'),
         trackingToken,
         usuarioId: customer._id,
-        cliente: { nome: customer.nome, telefone: customer.telefone, endereco: addressSnapshot },
+        checkoutSessionId: options.sessionId,
+        customerBinding: options.authLevel === 'password' || options.registrationBound ? 'verified' : 'pending',
+        cliente: { nome: options.authLevel === 'password' || options.registrationBound ? customer.nome : 'Cliente', telefone: customer.telefone, endereco: addressSnapshot },
         itens: snapshots,
         total: totalCents / 100,
         total_centavos: totalCents,
@@ -550,7 +557,7 @@ export async function createAuthoritativeOrder(
   } catch (error) {
     if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
       const completed = await IdempotencyRecord.findOne({ tenantId, scope: 'create-order', key: idempotencyKey }).lean();
-      if (completed) return replayOwnedOrder(completed, tenantId, accountId, hash);
+      if (completed) return replayOwnedOrder(completed, tenantId, accountId, hash, options);
     }
     // The reservation rolls back with this transaction. Never mutate another attempt here.
     throw error;
@@ -562,9 +569,9 @@ export async function createAuthoritativeOrder(
 export async function getPublicTracking(tenantId: mongoose.Types.ObjectId, token: string) {
   if (!/^[A-Za-z0-9_-]{40,60}$/.test(token)) throw new HttpError(404, 'Pedido nao encontrado.', 'NOT_FOUND');
   const hash = crypto.createHash('sha256').update(token).digest('hex');
-  const order = await Order.findOne({ tenantId, trackingTokenPrefix: token.slice(0, 12) }).select('+trackingTokenHash orderNumber dailyOrderNumber operationalDate status tipo_entrega historico_status createdAt updatedAt itens total frete metodo_pagamento prazo_entrega_min prazo_entrega_max regiao_entrega').select('preorder paid_amount_cents refunded_amount_cents observacoes').lean();
+  const order = await Order.findOne({ tenantId, trackingTokenPrefix: token.slice(0, 12) }).select('+trackingTokenHash orderNumber dailyOrderNumber operationalDate status tipo_entrega historico_status createdAt updatedAt itens total frete metodo_pagamento prazo_entrega_min prazo_entrega_max regiao_entrega').select('customerBinding loyalty_points_expected loyaltyCreditApplied preorder paid_amount_cents refunded_amount_cents observacoes').lean();
   if (!order?.trackingTokenHash || !crypto.timingSafeEqual(Buffer.from(order.trackingTokenHash), Buffer.from(hash))) throw new HttpError(404, 'Pedido nao encontrado.', 'NOT_FOUND');
   const items = (order.itens || []).map((item: any) => ({ ...item, ...(item.personalizacao ? { personalizacao: { descricao: item.personalizacao.descricao || '' } } : {}) }));
-  return { preorder: order.preorder, paidCents: Number(order.paid_amount_cents || 0) - Number(order.refunded_amount_cents || 0), notes: order.observacoes || '', orderNumber: order.orderNumber, dailyOrderNumber: order.dailyOrderNumber, operationalDate: order.operationalDate, status: order.status, deliveryType: order.tipo_entrega, history: order.historico_status, createdAt: order.createdAt, updatedAt: order.updatedAt, itens: items, total: order.total, frete: order.frete, metodo_pagamento: order.metodo_pagamento, deliveryTimeMin: order.prazo_entrega_min, deliveryTimeMax: order.prazo_entrega_max, deliveryRegionName: order.regiao_entrega || '' };
+  return { pendingPoints: order.status === 'Cancelado' || order.loyaltyCreditApplied ? 0 : Number(order.loyalty_points_expected || 0), needsClaim: order.customerBinding === 'pending' && order.status !== 'Cancelado', preorder: order.preorder, paidCents: Number(order.paid_amount_cents || 0) - Number(order.refunded_amount_cents || 0), notes: order.observacoes || '', orderNumber: order.orderNumber, dailyOrderNumber: order.dailyOrderNumber, operationalDate: order.operationalDate, status: order.status, deliveryType: order.tipo_entrega, history: (order.historico_status || []).map(({ status, data }: { status: string; data: Date }) => ({ status, data })), createdAt: order.createdAt, updatedAt: order.updatedAt, itens: items, total: order.total, frete: order.frete, metodo_pagamento: order.metodo_pagamento, deliveryTimeMin: order.prazo_entrega_min, deliveryTimeMax: order.prazo_entrega_max, deliveryRegionName: order.regiao_entrega || '' };
 }
 

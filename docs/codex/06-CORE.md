@@ -22,6 +22,7 @@ Manter bootstrap HTTP, banco, autenticacao compartilhada, sessoes, cookies, CSRF
 - Cookies de acesso/refresh sao HttpOnly, `Secure` em producao e `SameSite=Lax`; o cookie CSRF e legivel pelo cliente para double-submit.
 - Producao exige origem da aplicacao e Upstash Redis; indisponibilidade do rate limit distribuido falha fechada.
 - Service role do Supabase, chaves MFA, JWT, OTP, worker e tokens de gestao sao server-only. Variaveis `VITE_` nunca recebem segredos.
+- Primeira senha exige a sessão que criou o cadastro rápido. Limites de autenticação combinam rede e telefone normalizado; o rastreio tem orçamento separado. Respostas 429 informam `Retry-After`.
 - O Storage usa `tenants/<tenantId>/<target>/<uuid>.webp`. A policy em `supabase/migrations/001_tenant_storage.sql` contem comentario historico com formato anterior e deve ser alinhada antes de aplicacao manual.
 - `vercel.json` publica API e SPA, mas nao agenda push. Em serverless, um agendador externo deve chamar `/api/internal/push/run` com segredo proprio.
 - A raiz publica `/` recebe `landing.html` gerado no build. `/:slug` recebe o template SPA com metadados publicos da loja pelo Express; admin/auth/Master recebem HTML neutro. Detalhes ficam em `01-LANDING.md`.
